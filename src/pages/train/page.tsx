@@ -297,7 +297,7 @@ export default function TrainPage() {
       }
     };
     run();
-    timer = window.setInterval(run, 600000) as unknown as number;
+   timer = window.setInterval(run, 300000) as unknown as number;
     return () => {
       canceled = true;
       if (timer) {
