@@ -16,10 +16,17 @@ try {
     },
   });
 
-      if (!res.ok) {
-        console.error(`RailRadar API returned ${res.status}: ${res.statusText}`);
-        throw new Error(`RailRadar API error: ${res.status}`);
-      }
+   if (!res.ok) {
+  const errorBody = await res.text();
+
+  console.error("[RAILRADAR] API error:", {
+    status: res.status,
+    statusText: res.statusText,
+    body: errorBody,
+  });
+
+  throw new Error(`RailRadar API error: ${res.status}`);
+}
 
       const data = await res.json();
       return data;
