@@ -290,10 +290,11 @@ export default function TrainPage() {
         if (markers.length) {
           const sum = markers.reduce((acc, m) => ({ lat: acc.lat + m.lat, lng: acc.lng + m.lng }), { lat: 0, lng: 0 });
           const avg = { lat: sum.lat / markers.length, lng: sum.lng / markers.length };
-          setCenter(avg);
-          setZoomLevel(4);
+    setCenter(avg);
+setZoomLevel(4);
         }
-      } catch {
+      } catch (error) {
+        console.error("[RAILRADAR] Live map refresh failed:", error);
       }
     };
     run();
