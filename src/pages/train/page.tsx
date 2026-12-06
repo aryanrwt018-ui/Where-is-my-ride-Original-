@@ -231,7 +231,11 @@ export default function TrainPage() {
     const normalizeDirectory = (payload: any) => {
       const raw = payload?.data ?? payload;
       if (Array.isArray(raw)) {
+        // The Convex action returns the directory as chunks to stay below
+        // Convex's 8,192-item limit for an individual array. Flatten them
+        // before caching and searching; this also accepts older flat caches.
         return raw
+          .flat(Infinity)
           .map((item: any) => ({
             train_number: String(item?.train_number ?? item?.trainNumber ?? item?.number ?? ""),
             train_name: String(item?.train_name ?? item?.trainName ?? item?.name ?? ""),
