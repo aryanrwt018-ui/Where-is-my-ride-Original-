@@ -90,7 +90,7 @@ export const getTrainLive = action({
     }
 
     const trainNumber = args.trainNumber.trim();
-    if (!/^[0-9A-Za-z\\s_/-]{1,20}$/.test(trainNumber)) {
+    if (!/^\d{1,10}$/.test(trainNumber)) {
       throw new Error("Invalid train number");
     }
 
