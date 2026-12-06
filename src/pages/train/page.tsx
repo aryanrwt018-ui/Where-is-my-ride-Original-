@@ -56,6 +56,9 @@ export default function TrainPage() {
   const [zoomLevel, setZoomLevel] = useState(3);
   const [searchCode, setSearchCode] = useState("");
   const [searchTrain, setSearchTrain] = useState("");
+  const [trainDirectory, setTrainDirectory] = useState<Array<{ train_number: string; train_name: string }>>([]);
+  const [trainDirectoryLoading, setTrainDirectoryLoading] = useState(false);
+  const [trainLiveLoading, setTrainLiveLoading] = useState(false);
   const [trains, setTrains] = useState<MarkerData[]>([]);
   const [reloadKey, setReloadKey] = useState(0);
   const stationsReady = stations.length > 0;
@@ -219,6 +222,98 @@ export default function TrainPage() {
       canceled = true;
     };
   }, [reloadKey]);
+
+  // Load the train directory from this browser's cache; call RailRadar only on a cache miss.
+  useEffect(() => {
+    let canceled = false;
+    const cacheKey = "railradar_train_directory_v1";
+
+    const normalizeDirectory = (payload: any) => {
+      const raw = payload?.data ?? payload;
+      if (Array.isArray(raw)) {
+        return raw
+          .map((item: any) => ({
+            train_number: String(item?.train_number ?? item?.trainNumber ?? item?.number ?? ""),
+            train_name: String(item?.train_name ?? item?.trainName ?? item?.name ?? ""),
+          }))
+          .filter((item: any) => item.train_number);
+      }
+      if (raw && typeof raw === "object") {
+        return Object.entries(raw).map(([number, name]) => ({
+          train_number: String(number),
+          train_name: String(name ?? ""),
+        }));
+      }
+      return [];
+    };
+
+    const loadDirectory = async () => {
+      try {
+        const cachedRaw = localStorage.getItem(cacheKey);
+        if (cachedRaw) {
+          const cachedItems = normalizeDirectory(JSON.parse(cachedRaw));
+          if (cachedItems.length) {
+            if (!canceled) setTrainDirectory(cachedItems);
+            return;
+          }
+        }
+      } catch (error) {
+        console.warn("[RAILRADAR] Could not read cached train directory:", error);
+      }
+
+      if (!canceled) setTrainDirectoryLoading(true);
+      try {
+        const response = await convex.action(api.railradar.getTrainDirectory, {});
+        const items = normalizeDirectory(response);
+        if (!items.length) throw new Error("The train directory was empty or had an unexpected format");
+        if (canceled) return;
+        setTrainDirectory(items);
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({
+            data: items,
+            fetchedAt: Date.now(),
+            sourceTimestamp: response?.meta?.timestamp ?? null,
+          }));
+        } catch (error) {
+          console.warn("[RAILRADAR] Could not cache train directory:", error);
+        }
+      } catch (error) {
+        console.error("[RAILRADAR] Train directory fetch failed:", error);
+        if (!canceled) toast.error("Could not load the train directory. Please try again later.");
+      } finally {
+        if (!canceled) setTrainDirectoryLoading(false);
+      }
+    };
+
+    void loadDirectory();
+    return () => { canceled = true; };
+  }, []);
+
+  async function fetchSelectedTrain(train: { train_number: string; train_name: string }) {
+    setTrainLiveLoading(true);
+    setSelectedTrainInfo(null);
+    setSelectedTarget(null);
+    try {
+      const response = await convex.action(api.railradar.getTrainLive, {
+        trainNumber: train.train_number,
+      });
+      const live = response?.data ?? response;
+      setSelectedTrainInfo(live);
+      setSelectedTrainImg(await getWikipediaTrainImage(
+        String(live?.trainName ?? live?.train_name ?? train.train_name ?? train.train_number),
+      ));
+      try {
+        window.dispatchEvent(new CustomEvent("select-train", {
+          detail: { trainNumber: train.train_number, flyTo: true },
+        }));
+      } catch {}
+    } catch (error) {
+      console.error("[RAILRADAR] Selected train live fetch failed:", error);
+      toast.error(error instanceof Error ? error.message : "Could not fetch live train details");
+    } finally {
+      setTrainLiveLoading(false);
+    }
+  }
 
   useEffect(() => {
     let canceled = false;
@@ -428,57 +523,68 @@ setZoomLevel(4);
           >
             Fetch
           </Button>
-          <Input
-            value={searchTrain}
-            onChange={(e) => setSearchTrain(e.target.value)}
-            placeholder="Train number (e.g. 12230)"
-            className="h-8 w-44 bg-black/40 text-white placeholder:text-white/60"
-          />
-          <Button
-            size="sm"
-            className="h-8"
-            onClick={() => {
-              const num = searchTrain.trim();
-              if (!num) return;
-              const exists = trains.some((t) => t.id.toUpperCase() === num.toUpperCase());
-              const goSelect = () => {
-                try {
-                  window.dispatchEvent(new CustomEvent("select-train", { detail: { trainNumber: num, flyTo: true } }));
-                  setTimeout(() => {
-                    try {
-                      window.dispatchEvent(new CustomEvent("select-train", { detail: { trainNumber: num, flyTo: true } }));
-                    } catch {}
-                  }, 80);
-                } catch {}
-              };
-              const foundLive = liveTrains.find((x: any) => String(x?.train_number ?? "").toUpperCase() === num.toUpperCase());
-              if (exists || foundLive) {
-                if (foundLive) {
-                  setSelectedTrainInfo(foundLive);
-              const cLat = Number(foundLive?.current_lat);
-                  const cLng = Number(foundLive?.current_lng);
-                  const nLat = Number(foundLive?.next_lat);
-                  const nLng = Number(foundLive?.next_lng);
-                  if (Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(nLat) && Number.isFinite(nLng)) {
-                    const eta = parseMinutesAny((foundLive as any)?.next_arrival_minutes);
-                    setSelectedTarget({
-                      id: num,
-                      current: [cLat, cLng],
-                      next: [nLat, nLng],
-                      lastUpdated: lastUpdateTs || undefined,
-                      etaMinutes: eta,
-                    });                  } else {
-                    setSelectedTarget(null);
-                  }
+          <div className="relative flex items-center gap-2">
+            <Input
+              value={searchTrain}
+              onChange={(e) => {
+                setSearchTrain(e.target.value);
+                setSelectedTrainInfo(null);
+              }}
+              placeholder="Train number or name"
+              className="h-8 w-52 bg-black/40 text-white placeholder:text-white/60"
+            />
+            <Button
+              size="sm"
+              className="h-8"
+              disabled={trainDirectoryLoading || trainLiveLoading || !trainDirectory.length}
+              onClick={() => {
+                const query = searchTrain.trim().toLowerCase();
+                if (!query) return;
+                const matches = trainDirectory.filter((item) =>
+                  item.train_number.toLowerCase() === query ||
+                  item.train_name.toLowerCase() === query ||
+                  item.train_number.toLowerCase().startsWith(query) ||
+                  item.train_name.toLowerCase().includes(query)
+                ).slice(0, 8);
+                if (!matches.length) {
+                  toast.error("Train not found in the cached train directory");
+                  return;
                 }
-                goSelect();
-                return;
-              }
-              toast.error("Train not found in local dataset");
-            }}
-          >
-            Go to Train
-          </Button>
+                if (matches.length > 1) {
+                  toast.info("Multiple trains matched. Select the correct train from the suggestions.");
+                  return;
+                }
+                void fetchSelectedTrain(matches[0]);
+              }}
+            >
+              {trainLiveLoading ? "Fetching..." : trainDirectoryLoading ? "Loading..." : "Fetch Train"}
+            </Button>
+            {searchTrain.trim() && trainDirectory.length > 0 && (() => {
+              const query = searchTrain.trim().toLowerCase();
+              const matches = trainDirectory.filter((item) =>
+                item.train_number.toLowerCase().startsWith(query) ||
+                item.train_name.toLowerCase().includes(query)
+              ).slice(0, 8);
+              return matches.length > 0 ? (
+                <div className="absolute left-0 top-10 z-50 max-h-64 w-[340px] overflow-y-auto rounded-md border border-white/20 bg-slate-950 p-1 shadow-xl">
+                  {matches.map((item) => (
+                    <button
+                      key={item.train_number}
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 rounded px-2 py-2 text-left text-xs text-white hover:bg-white/10"
+                      onClick={() => {
+                        setSearchTrain(item.train_number);
+                        void fetchSelectedTrain(item);
+                      }}
+                    >
+                      <span className="font-semibold">{item.train_number}</span>
+                      <span className="truncate text-right text-white/70">{item.train_name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null;
+            })()}
+          </div>
         </div>
         {lastUpdateTs && (
           <p className="pointer-events-none mt-2 text-sm text-white/60">
@@ -583,27 +689,33 @@ setZoomLevel(4);
               className="h-36 w-48 rounded-md object-cover"
             />
             <div className="grid flex-1 grid-cols-2 gap-2 text-sm">
-              <div className="font-semibold text-foreground">{String(selectedTrainInfo?.train_name ?? "")}</div>
-              <div className="text-right text-muted-foreground">{String(selectedTrainInfo?.train_number ?? "")}</div>
-              <div>Type: {String(selectedTrainInfo?.type ?? "")}</div>
-              <div>Day: {String(selectedTrainInfo?.current_day ?? "")}</div>
-              <div>Current: {String(selectedTrainInfo?.current_station_name ?? "")} ({String(selectedTrainInfo?.current_station ?? "")})</div>
-              <div>Next: {String(selectedTrainInfo?.next_station_name ?? "")} ({String(selectedTrainInfo?.next_station ?? "")})</div>
-              <div>Since dep: {Math.max(0, parseMinutesAny(selectedTrainInfo?.mins_since_dep)).toString()} min</div>
-              <div>Dep: {formatMinutesToClockString(selectedTrainInfo?.departure_minutes)}</div>
-              <div>Arr: {formatMinutesToClockString(selectedTrainInfo?.next_arrival_minutes)}</div>
-              <div>Current distance: {String(selectedTrainInfo?.curr_distance ?? "")}</div>
-              <div>Next distance: {String(selectedTrainInfo?.next_distance ?? "")}</div>
-              <div>Last updated: {lastUpdateIST}</div>
+              <div className="font-semibold text-foreground">
+                {String(selectedTrainInfo?.trainName ?? selectedTrainInfo?.train_name ?? selectedTrainInfo?.train?.name ?? "")}
+              </div>
+              <div className="text-right text-muted-foreground">
+                {String(selectedTrainInfo?.trainNumber ?? selectedTrainInfo?.train_number ?? selectedTrainInfo?.train?.number ?? "")}
+              </div>
+              <div>Type: {String(selectedTrainInfo?.train?.type ?? selectedTrainInfo?.type ?? "-")}</div>
+              <div>Status: {String(selectedTrainInfo?.status ?? "-")}</div>
+              <div>Current: {String(selectedTrainInfo?.currentLocation?.stationName ?? selectedTrainInfo?.current_station_name ?? "-")}</div>
+              <div>Next: {String(selectedTrainInfo?.nextHalt?.stationName ?? selectedTrainInfo?.next_station_name ?? "-")}</div>
+              <div>Speed: {String(selectedTrainInfo?.currentLocation?.speedKmh ?? selectedTrainInfo?.currentLocation?.speed ?? "-")} km/h</div>
+              <div>Delay: {String(selectedTrainInfo?.delayMinutes ?? "-")} min</div>
+              <div>Tracking: {String(selectedTrainInfo?.trackingMode ?? "-")}</div>
+              <div>Previous halt: {String(selectedTrainInfo?.previousHalt?.stationName ?? "-")}</div>
+              <div>Last updated: {String(selectedTrainInfo?.lastUpdatedAt ?? lastUpdateIST ?? "-")}</div>
+              <div>Route stops: {Array.isArray(selectedTrainInfo?.route) ? selectedTrainInfo.route.length : 0}</div>
               <div className="col-span-2 mt-2">
-                <div className="text-xs text-muted-foreground">Running Days</div>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((d) => (
-                    <span key={d} className="inline-flex items-center rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/80">
-                      {d}
-                    </span>
-                  ))}
-                </div>
+                {Array.isArray(selectedTrainInfo?.route) && selectedTrainInfo.route.length > 0 && (
+                  <div className="max-h-24 overflow-y-auto rounded bg-black/5 p-2 text-xs text-muted-foreground">
+                    {selectedTrainInfo.route.map((stop: any, index: number) => (
+                      <div key={String(stop?.sequence ?? index)}>
+                        {String(stop?.stationName ?? stop?.station?.name ?? stop?.stationCode ?? "")}
+                        {stop?.status ? ` — ${String(stop.status)}` : ""}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
             <div className="mt-3 flex justify-end">
