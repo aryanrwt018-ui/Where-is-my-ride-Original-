@@ -73,19 +73,25 @@ export const getTrainDirectory = action({
       throw new Error("RailRadar returned an invalid train directory response");
     }
 
-    // Convex limits the number of fields in an object. RailRadar returns
-    // the directory as a map with more than 13,000 keys, so convert it to
-    // an array before returning it from this action.
-    const directory = Array.isArray(payload.data)
+    // Convex limits individual arrays to 8,192 items. Split the complete
+    // directory into smaller arrays so all trains can be returned safely.
+    const directoryEntries = (Array.isArray(payload.data)
       ? payload.data
       : Object.entries(payload.data).map(([train_number, train_name]) => ({
           train_number,
           train_name: String(train_name ?? ""),
-        }));
+        }))) as Array<{ train_number: string; train_name: string }>;
+
+    const chunkSize = 4000;
+    const directoryChunks: Array<Array<{ train_number: string; train_name: string }>> = [];
+    for (let i = 0; i < directoryEntries.length; i += chunkSize) {
+      directoryChunks.push(directoryEntries.slice(i, i + chunkSize));
+    }
 
     return {
       ...payload,
-      data: directory,
+      data: directoryChunks,
+      chunked: true,
     };
   },
 });
