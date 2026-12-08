@@ -47,8 +47,17 @@ $detailData = Invoke-RailRadarJson "https://api.railradar.in/v1/lookup/trains/fi
 $byNumber = @{}
 
 # The complete directory endpoint may return either an object map or an array.
-if ($directoryData -is [System.Collections.IDictionary] -or
-    ($directoryData -isnot [System.Collections.IEnumerable] -and $directoryData -is [pscustomobject])) {
+if ($directoryData -is [System.Collections.IDictionary]) {
+  foreach ($entry in $directoryData.GetEnumerator()) {
+    $number = [string]$entry.Key
+    if ($number) {
+      $byNumber[$number] = [ordered]@{
+        train_number = $number
+        train_name = [string]$entry.Value
+      }
+    }
+  }
+} elseif ($directoryData -is [pscustomobject]) {
   foreach ($entry in $directoryData.PSObject.Properties) {
     $number = [string]$entry.Name
     if ($number) {
