@@ -40,57 +40,6 @@ try {
 
 
 /**
- * Fetch the complete train directory once per browser cache.
- * The browser stores the result in localStorage; this action only runs on a cache miss.
- */
-export const getTrainDirectory = action({
-  args: {},
-  handler: async () => {
-    const apiKey = process.env.RAILRADAR_API_KEY;
-    if (!apiKey) {
-      throw new Error("RAILRADAR_API_KEY is not set in Convex environment variables");
-    }
-
-    const res = await fetch("https://api.railradar.in/v1/lookup/trains", {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "application/json",
-      },
-    });
-
-    if (!res.ok) {
-      const body = await res.text();
-      console.error("[RAILRADAR] Train directory error:", {
-        status: res.status,
-        statusText: res.statusText,
-        body,
-      });
-      throw new Error(`RailRadar train directory request failed: ${res.status}`);
-    }
-
-    const payload = await res.json();
-    if (!payload?.success || !payload?.data) {
-      throw new Error("RailRadar returned an invalid train directory response");
-    }
-
-    // Convex limits the number of fields in an object. RailRadar returns
-    // the directory as a map with more than 13,000 keys, so convert it to
-    // an array before returning it from this action.
-    const directory = Array.isArray(payload.data)
-      ? payload.data
-      : Object.entries(payload.data).map(([train_number, train_name]) => ({
-          train_number,
-          train_name: String(train_name ?? ""),
-        }));
-
-    return {
-      ...payload,
-      data: directory,
-    };
-  },
-});
-
-/**
  * Fetch live running information only for the train selected by the user.
  */
 export const getTrainLive = action({
