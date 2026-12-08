@@ -119,7 +119,8 @@ function findRailRadarRouteCoordinates(payload: any): Array<[number, number]> {
       );
     if (points.length >= 2) return points;
   }
-  const features = payload?.features ?? data?.features;
+  const nestedCollection = candidates.find((candidate: any) => candidate?.type === "FeatureCollection");
+  const features = payload?.features ?? data?.features ?? nestedCollection?.features;
   if (Array.isArray(features)) {
     for (const feature of features) {
       const raw = feature?.geometry?.coordinates;
