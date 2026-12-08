@@ -302,9 +302,17 @@ export default function TrainPage() {
       const railwayEnginePayload = await convex.action(api.trains.railwayEngineStatus, {
         trainNumber: train.train_number,
       });
-      setSelectedTrainInfo(railwayEnginePayload);
+      const responseStatus = String(railwayEnginePayload?.status ?? "");
+      if (responseStatus && !["SUCCESS", "STALE_DATA"].includes(responseStatus)) {
+        throw new Error(
+          railwayEnginePayload?.error?.message || `Railway Engine returned ${responseStatus}`,
+        );
+      }
+      // Railway Engine wraps the actual train fields in response.data.
+      const trainData = railwayEnginePayload?.data ?? railwayEnginePayload;
+      setSelectedTrainInfo(trainData);
 
-      const coordinates = findTrainCoordinates(railwayEnginePayload);
+      const coordinates = findTrainCoordinates(trainData);
       if (coordinates) {
         const marker: MarkerData = {
           id: train.train_number,
@@ -323,11 +331,21 @@ export default function TrainPage() {
         });
         setCenter({ lat: coordinates.lat, lng: coordinates.lng });
         setZoomLevel(6);
-        setLastUpdateTs(new Date().toISOString());
+        setLastUpdateTs(
+          trainData?.position?.observedAt ||
+          trainData?.freshness?.observedAt ||
+          trainData?.freshness?.updatedAt ||
+          railwayEnginePayload?.meta?.generatedAt ||
+          new Date().toISOString(),
+        );
       } else {
         setSelectedTarget(null);
-        console.warn("[RAILWAY ENGINE] No recognized latitude/longitude fields in response:", railwayEnginePayload);
-        toast.error("Status received, but its coordinate fields were not recognized.");
+        console.warn("[RAILWAY ENGINE] No GPS position available in response:", railwayEnginePayload);
+        toast.error(
+          trainData?.position
+            ? "Train status loaded, but its GPS coordinates were not recognized."
+            : "Train status loaded, but the API has no GPS position for this run yet.",
+        );
       }
 
       setSelectedTrainImg(await getWikipediaTrainImage(train.train_name || train.train_number));
@@ -643,21 +661,25 @@ export default function TrainPage() {
             />
             <div className="grid flex-1 grid-cols-2 gap-2 text-sm">
               <div className="font-semibold text-foreground">
-                {String(selectedTrainInfo?.trainName ?? selectedTrainInfo?.train_name ?? selectedTrainInfo?.train?.name ?? "")}
+                {String(selectedTrainInfo?.trainName ?? selectedTrainInfo?.train_name ?? "")}
               </div>
               <div className="text-right text-muted-foreground">
-                {String(selectedTrainInfo?.trainNumber ?? selectedTrainInfo?.train_number ?? selectedTrainInfo?.train?.number ?? "")}
+                {String(selectedTrainInfo?.trainNumber ?? selectedTrainInfo?.train_number ?? "")}
               </div>
-              <div>Type: {String(selectedTrainInfo?.train?.type ?? selectedTrainInfo?.type ?? "-")}</div>
-              <div>Status: {String(selectedTrainInfo?.status ?? "-")}</div>
-              <div>Current: {String(selectedTrainInfo?.currentLocation?.stationName ?? selectedTrainInfo?.current_station_name ?? "-")}</div>
-              <div>Next: {String(selectedTrainInfo?.nextHalt?.stationName ?? selectedTrainInfo?.next_station_name ?? "-")}</div>
-              <div>Speed: {String(selectedTrainInfo?.currentLocation?.speedKmh ?? selectedTrainInfo?.currentLocation?.speed ?? "-")} km/h</div>
-              <div>Delay: {String(selectedTrainInfo?.delayMinutes ?? "-")} min</div>
-              <div>Tracking: {String(selectedTrainInfo?.trackingMode ?? "-")}</div>
-              <div>Previous halt: {String(selectedTrainInfo?.previousHalt?.stationName ?? "-")}</div>
-              <div>Last updated: {String(selectedTrainInfo?.lastUpdatedAt ?? lastUpdateIST ?? "-")}</div>
-              <div>Route stops: {Array.isArray(selectedTrainInfo?.route) ? selectedTrainInfo.route.length : 0}</div>
+              <div>Type: {String(selectedTrainInfo?.trainType ?? selectedTrainInfo?.type ?? selectedTrainInfo?.category ?? "-")}</div>
+              <div>Status: {String(selectedTrainInfo?.state ?? selectedTrainInfo?.status ?? "-")}</div>
+              <div>Current: {String(selectedTrainInfo?.currentStation?.name ?? selectedTrainInfo?.currentStation?.stationName ?? "-")}</div>
+              <div>Next: {String(selectedTrainInfo?.nextStation?.name ?? selectedTrainInfo?.nextStation?.stationName ?? "-")}</div>
+              <div>Speed: {String(selectedTrainInfo?.speedKmph ?? selectedTrainInfo?.speed ?? "-")} km/h</div>
+              <div>Delay: {String(selectedTrainInfo?.delay?.minutes ?? selectedTrainInfo?.delayMinutes ?? "-")} min</div>
+              <div>Freshness: {String(selectedTrainInfo?.freshness?.state ?? selectedTrainInfo?.freshness ?? "-")}</div>
+              <div>Previous: {String(selectedTrainInfo?.previousStation?.name ?? selectedTrainInfo?.previousStation?.stationName ?? "-")}</div>
+              <div>Next ETA: {String(selectedTrainInfo?.nextStation?.eta ?? selectedTrainInfo?.eta?.value ?? "-")}</div>
+              <div>Confidence: {String(selectedTrainInfo?.confidence ?? "-")}</div>
+              <div>Latitude: {String(selectedTrainInfo?.position?.latitude ?? "-")}</div>
+              <div>Longitude: {String(selectedTrainInfo?.position?.longitude ?? "-")}</div>
+              <div>Last updated: {String(selectedTrainInfo?.position?.observedAt ?? selectedTrainInfo?.freshness?.observedAt ?? lastUpdateIST ?? "-")}</div>
+              <div>Route progress: {String(selectedTrainInfo?.routeProgress?.percent ?? "-")}%</div>
               <div className="col-span-2 mt-2">
                 {Array.isArray(selectedTrainInfo?.route) && selectedTrainInfo.route.length > 0 && (
                   <div className="max-h-24 overflow-y-auto rounded bg-black/5 p-2 text-xs text-muted-foreground">
