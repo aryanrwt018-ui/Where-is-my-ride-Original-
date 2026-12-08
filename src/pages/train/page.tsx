@@ -7,6 +7,7 @@ import Globe3DCesium from "@/components/globe-3d-cesium.tsx";
 import type { MarkerData } from "@/components/globe-3d-cesium.tsx";
 import { RotateCw } from "lucide-react";
 import { loadStations } from "@/lib/stations.ts";
+import { loadTrainDirectory } from "@/lib/trains.ts";
 import { formatMinutesToClockString, formatRelativeUpdateTime } from "@/lib/train-time.ts";
 import { useConvex } from "convex/react";
 import { api } from "@/convex/_generated/api";
@@ -121,7 +122,6 @@ export default function TrainPage() {
     cached: false,
   });
   const base = satellite ? "satellite" : "map";
-  const 
   const [lastUpdateTs, setLastUpdateTs] = useState<string | null>(null);
   const [selectedTrainInfo, setSelectedTrainInfo] = useState<any | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{
@@ -273,68 +273,21 @@ export default function TrainPage() {
     };
   }, [reloadKey]);
 
-  // Load the train directory from this browser's cache; call RailRadar only on a cache miss.
+  // Load the committed local train directory. No RailRadar directory request is made by the app.
   useEffect(() => {
     let canceled = false;
-    const cacheKey = "railradar_train_directory_v1";
-
-    const normalizeDirectory = (payload: any) => {
-      const raw = payload?.data ?? payload;
-      if (Array.isArray(raw)) {
-        return raw
-          .map((item: any) => ({
-            train_number: String(item?.train_number ?? item?.trainNumber ?? item?.number ?? ""),
-            train_name: String(item?.train_name ?? item?.trainName ?? item?.name ?? ""),
-          }))
-          .filter((item: any) => item.train_number);
-      }
-      if (raw && typeof raw === "object") {
-        return Object.entries(raw).map(([number, name]) => ({
-          train_number: String(number),
-          train_name: String(name ?? ""),
-        }));
-      }
-      return [];
-    };
-
     const loadDirectory = async () => {
+      setTrainDirectoryLoading(true);
       try {
-        const cachedRaw = localStorage.getItem(cacheKey);
-        if (cachedRaw) {
-          const cachedItems = normalizeDirectory(JSON.parse(cachedRaw));
-          if (cachedItems.length) {
-            if (!canceled) setTrainDirectory(cachedItems);
-            return;
-          }
-        }
+        const items = await loadTrainDirectory();
+        if (!canceled) setTrainDirectory(items);
       } catch (error) {
-        console.warn("[RAILRADAR] Could not read cached train directory:", error);
-      }
-
-      if (!canceled) setTrainDirectoryLoading(true);
-      try {
-        const response = await convex.action(api.railradar.getTrainDirectory, {});
-        const items = normalizeDirectory(response);
-        if (!items.length) throw new Error("The train directory was empty or had an unexpected format");
-        if (canceled) return;
-        setTrainDirectory(items);
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify({
-            data: items,
-            fetchedAt: Date.now(),
-            sourceTimestamp: response?.meta?.timestamp ?? null,
-          }));
-        } catch (error) {
-          console.warn("[RAILRADAR] Could not cache train directory:", error);
-        }
-      } catch (error) {
-        console.error("[RAILRADAR] Train directory fetch failed:", error);
-        if (!canceled) toast.error("Could not load the train directory. Please try again later.");
+        console.error("[TRAINS] Could not load public/trains.json:", error);
+        if (!canceled) toast.error("Local train data is missing. Generate public/trains.json using the one-time script.");
       } finally {
         if (!canceled) setTrainDirectoryLoading(false);
       }
     };
-
     void loadDirectory();
     return () => { canceled = true; };
   }, []);
