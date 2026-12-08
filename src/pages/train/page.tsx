@@ -164,7 +164,7 @@ function estimatePointOnRoute(points: Array<[number, number]>, distanceKm: numbe
   return null;
 }
 
-function findRailRadarDistanceFromOrigin(payload: any): number | null {
+function findRailRadarEstimatedDistance(payload: any): number | null {
   const data = payload?.data ?? payload;
   const current = data?.currentLocation ?? {};
   const values = [
@@ -172,11 +172,27 @@ function findRailRadarDistanceFromOrigin(payload: any): number | null {
     current?.distanceFromOrigin,
     data?.distanceFromOriginKm,
   ];
+  let distanceFromOriginKm: number | null = null;
   for (const value of values) {
+    if (value === null || value === undefined || value === "") continue;
     const distance = Number(value);
-    if (Number.isFinite(distance) && distance >= 0) return distance;
+    if (Number.isFinite(distance) && distance >= 0) {
+      distanceFromOriginKm = distance;
+      break;
+    }
   }
-  return null;
+  if (distanceFromOriginKm === null) return null;
+
+  // Extrapolate only when RailRadar provides a measured current speed and timestamp.
+  // Do not use speedToNextStationKmph; that is a segment/schedule value, not live speed.
+  const speedKmh = Number(current?.speedKmh ?? current?.speedKmph ?? data?.speedKmh);
+  const observedAt = current?.observedAt ?? data?.lastUpdatedAt;
+  const observedMs = observedAt ? Date.parse(String(observedAt)) : NaN;
+  if (Number.isFinite(speedKmh) && speedKmh > 0 && speedKmh <= 180 && Number.isFinite(observedMs)) {
+    const elapsedHours = Math.max(0, Math.min(15 * 60, Date.now() - observedMs) / 3600000);
+    return distanceFromOriginKm + speedKmh * elapsedHours;
+  }
+  return distanceFromOriginKm;
 }
 
 export default function TrainPage() {
@@ -381,6 +397,7 @@ export default function TrainPage() {
     setSelectedTrainInfo(null);
     setSelectedTarget(null);
     setSelectedMapPosition(null);
+    setLastUpdateTs(null);
     try {
       // Railway Engine supplies the train's running status. RailRadar is called
       // only for this explicit main-page selection, and is used only for GPS.
@@ -418,12 +435,15 @@ export default function TrainPage() {
         if (!mapCoordinates) {
           // GPS is absent. Fetch static track geometry only for this selected train.
           try {
-            const geometryPayload = await convex.action(api.railradar.getTrainRouteGeometry, {
-              trainNumber: train.train_number,
-            });
-            const routeCoordinates = findRailRadarRouteCoordinates(geometryPayload);
-            const distanceFromOriginKm = findRailRadarDistanceFromOrigin(railRadarPayload);
+            const distanceFromOriginKm = findRailRadarEstimatedDistance(railRadarPayload);
             if (distanceFromOriginKm !== null) {
+              let routeCoordinates = findRailRadarRouteCoordinates(railRadarPayload);
+              if (routeCoordinates.length < 2) {
+                const geometryPayload = await convex.action(api.railradar.getTrainRouteGeometry, {
+                  trainNumber: train.train_number,
+                });
+                routeCoordinates = findRailRadarRouteCoordinates(geometryPayload);
+              }
               mapCoordinates = estimatePointOnRoute(routeCoordinates, distanceFromOriginKm);
               if (mapCoordinates) positionSource = "Estimated";
             }
