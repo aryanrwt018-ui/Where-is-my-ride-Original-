@@ -13,7 +13,7 @@ import {
 import { toast } from "sonner";
 import { loadStations } from "@/lib/stations.ts";
 import { loadTrainDirectory } from "@/lib/trains.ts";
-import { formatMinutesToClockString, formatRelativeUpdateTime, parseMinutesAny } from "@/lib/train-time.ts";
+import { formatLocalTimeFromISO, formatRelativeUpdateTime } from "@/lib/train-time.ts";
 import { useConvex } from "convex/react";
 import { api } from "@/convex/_generated/api";
 
@@ -123,32 +123,49 @@ export default function SearchTrainPage() {
         return;
       }
 
-      const response = await convex.action(api.railradar.getTrainLive, {
+      const response = await convex.action(api.trains.railwayEngineStatus, {
         trainNumber: selected.train_number,
       });
+      const responseStatus = String(response?.status ?? "");
+      if (responseStatus && !["SUCCESS", "STALE_DATA"].includes(responseStatus)) {
+        throw new Error(response?.error?.message || `Railway Engine returned ${responseStatus}`);
+      }
+      // Railway Engine wraps live train fields in response.data.
       const live = response?.data ?? response;
-      const current = live?.currentStation ?? live?.current_station ?? live?.current ?? {};
-      const next = live?.nextStation ?? live?.next_station ?? live?.next ?? {};
-      const currentDetails = current?.station ?? current;
-      const nextDetails = next?.station ?? next;
-
       const normalized = {
         ...live,
-        train_number: String(live?.trainNumber ?? live?.train_number ?? selected.train_number),
-        train_name: String(live?.trainName ?? live?.train_name ?? selected.train_name),
-        current_station_name: String(live?.current_station_name ?? currentDetails?.name ?? currentDetails?.stationName ?? currentDetails?.station_name ?? ""),
-        current_station: String(live?.current_station ?? currentDetails?.code ?? currentDetails?.stationCode ?? ""),
-        next_station_name: String(live?.next_station_name ?? nextDetails?.name ?? nextDetails?.stationName ?? nextDetails?.station_name ?? ""),
-        next_station: String(live?.next_station ?? nextDetails?.code ?? nextDetails?.stationCode ?? ""),
-        mins_since_dep: live?.mins_since_dep ?? live?.minutesSinceDeparture ?? "",
-        departure_minutes: live?.departure_minutes ?? live?.departureMinutes ?? "",
-        next_arrival_minutes: live?.next_arrival_minutes ?? live?.nextArrivalMinutes ?? "",
-        curr_distance: live?.curr_distance ?? live?.currentDistance ?? "",
-        next_distance: live?.next_distance ?? live?.nextDistance ?? "",
+        train_number: String(live?.trainNumber ?? selected.train_number),
+        train_name: String(live?.trainName ?? selected.train_name),
+        source: String(live?.origin?.name ?? live?.origin?.code ?? ""),
+        destination: String(live?.destination?.name ?? live?.destination?.code ?? ""),
+        current_station_name: String(live?.currentStation?.name ?? ""),
+        current_station: String(live?.currentStation?.code ?? ""),
+        next_station_name: String(live?.nextStation?.name ?? ""),
+        next_station: String(live?.nextStation?.code ?? ""),
+        next_eta: String(live?.nextStation?.eta ?? live?.eta?.value ?? ""),
+        mins_since_dep: "",
+        departure_minutes: "",
+        next_arrival_minutes: "",
+        curr_distance: String(live?.position?.distanceFromOriginKm ?? ""),
+        next_distance: "",
+        speed_kmph: String(live?.speedKmph ?? ""),
+        delay_minutes: String(live?.delay?.minutes ?? live?.delayMinutes ?? ""),
+        latitude: live?.position?.latitude ?? null,
+        longitude: live?.position?.longitude ?? null,
+        running_status: String(live?.state ?? live?.status ?? ""),
+        freshness_state: String(live?.freshness?.state ?? live?.freshness ?? ""),
+        confidence: String(live?.confidence ?? ""),
+        run_days: Array.isArray(live?.runDays) ? live.runDays : [],
       };
 
       setFoundTrain(normalized);
-      setLastUpdateTs(new Date().toISOString());
+      setLastUpdateTs(
+        live?.position?.observedAt ||
+        live?.freshness?.observedAt ||
+        live?.freshness?.updatedAt ||
+        response?.meta?.generatedAt ||
+        new Date().toISOString(),
+      );
       const img = await getWikipediaTrainImage(normalized.train_name || normalized.train_number);
       setTrainImg(img);
       console.log("[RAILRADAR] fetched individual train status:", selected.train_number);
@@ -228,8 +245,12 @@ export default function SearchTrainPage() {
                 <div className="grid grid-cols-2 gap-2 text-sm">
                   <div className="font-semibold text-foreground">{String(foundTrain?.train_name ?? "")}</div>
                   <div className="text-right text-muted-foreground">{String(foundTrain?.train_number ?? "")}</div>
-                  <div>Current: {String(foundTrain?.current_station_name ?? "")} ({String(foundTrain?.current_station ?? "")})</div>
-                  <div>Next: {String(foundTrain?.next_station_name ?? "")} ({String(foundTrain?.next_station ?? "")})</div>
+                  <div>Current: {String(foundTrain?.current_station_name || "-")} ({String(foundTrain?.current_station || "-")})</div>
+                  <div>Next: {String(foundTrain?.next_station_name || "-")} ({String(foundTrain?.next_station || "-")})</div>
+                  <div>Status: {String(foundTrain?.running_status || "-")}</div>
+                  <div>Speed: {String(foundTrain?.speed_kmph || "-")} km/h</div>
+                  <div>Delay: {String(foundTrain?.delay_minutes || "0")} min</div>
+                  <div>GPS: {foundTrain?.latitude != null && foundTrain?.longitude != null ? `${foundTrain.latitude}, ${foundTrain.longitude}` : "Not available"}</div>
                   <div>Mins since dep: {String(foundTrain?.mins_since_dep ?? "")}</div>
                   <div>Departure mins: {String(foundTrain?.departure_minutes ?? "")}</div>
                   <div>Next arrival mins: {String(foundTrain?.next_arrival_minutes ?? "")}</div>
@@ -238,11 +259,11 @@ export default function SearchTrainPage() {
                   <div className="col-span-2 mt-2">
                     <div className="text-xs text-muted-foreground">Running Days</div>
                     <div className="mt-1 flex flex-wrap gap-1">
-                      {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((d) => (
-                        <span key={d} className="inline-flex items-center rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/80">
-                          {d}
+                      {foundTrain?.run_days?.length ? foundTrain.run_days.map((day: string) => (
+                        <span key={day} className="inline-flex items-center rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/80">
+                          {day}
                         </span>
-                      ))}
+                      )) : <span className="text-xs text-muted-foreground">Not provided by live status</span>}
                     </div>
                   </div>
                 </div>
@@ -294,11 +315,11 @@ export default function SearchTrainPage() {
                           {String(foundTrain?.next_station_name ?? "")} ({String(foundTrain?.next_station ?? "")})
                         </div>
                         <div className="text-right text-xs">
-                          {foundTrain?.next_arrival_minutes ? (
-                            <div className="text-muted-foreground">Arr: {formatMinutesToClockString(foundTrain?.next_arrival_minutes)}</div>
+                          {foundTrain?.next_eta ? (
+                            <div className="text-muted-foreground">ETA: {formatLocalTimeFromISO(foundTrain.next_eta)}</div>
                           ) : null}
-                          {foundTrain?.next_distance ? (
-                            <div className="text-muted-foreground">{String(foundTrain?.next_distance)} km</div>
+                          {foundTrain?.curr_distance ? (
+                            <div className="text-muted-foreground">{String(foundTrain.curr_distance)} km from origin</div>
                           ) : null}
                         </div>
                       </div>
@@ -320,15 +341,15 @@ export default function SearchTrainPage() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-2 text-sm">
-                    <div>Type: {String(foundTrain?.type ?? "")}</div>
-                    <div>Day: {String(foundTrain?.current_day ?? "")}</div>
+                    <div>Type: {String(foundTrain?.trainType ?? foundTrain?.type ?? "-")}</div>
+                    <div>Freshness: {String(foundTrain?.freshness_state || "-")}</div>
                     <div>Current: {String(foundTrain?.current_station_name ?? "")} ({String(foundTrain?.current_station ?? "")})</div>
                     <div>Next: {String(foundTrain?.next_station_name ?? "")} ({String(foundTrain?.next_station ?? "")})</div>
-                    <div>Since dep: {Math.max(0, parseMinutesAny(foundTrain?.mins_since_dep)).toString()} min</div>
-                    <div>Dep: {formatMinutesToClockString(foundTrain?.departure_minutes)}</div>
-                    <div>Arr: {formatMinutesToClockString(foundTrain?.next_arrival_minutes)}</div>
-                    <div>Current distance: {String(foundTrain?.curr_distance ?? "")}</div>
-                    <div>Next distance: {String(foundTrain?.next_distance ?? "")}</div>
+                    <div>Delay: {String(foundTrain?.delay_minutes || "0")} min</div>
+                    <div>Confidence: {String(foundTrain?.confidence || "-")}</div>
+                    <div>ETA: {foundTrain?.next_eta ? formatLocalTimeFromISO(foundTrain.next_eta) : "-"}</div>
+                    <div>Current distance: {String(foundTrain?.curr_distance || "-")} km</div>
+                    <div>GPS: {foundTrain?.latitude != null && foundTrain?.longitude != null ? `${foundTrain.latitude}, ${foundTrain.longitude}` : "Not available"}</div>
                   </div>
                 )}
               </CardContent>
