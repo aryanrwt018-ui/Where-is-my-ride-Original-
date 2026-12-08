@@ -13,8 +13,11 @@ import {
 import { toast } from "sonner";
 import { loadStations } from "@/lib/stations.ts";
 import { formatMinutesToClockString, formatRelativeUpdateTime, parseMinutesAny } from "@/lib/train-time.ts";
+import { useConvex } from "convex/react";
+import { api } from "@/convex/_generated/api";
 
 export default function SearchTrainPage() {
+  const convex = useConvex();
   const [query, setQuery] = useState("");
   const [stationMap, setStationMap] = useState<Map<string, { id: string; label: string }>>(new Map());
   const [foundTrain, setFoundTrain] = useState<any | null>(null);
@@ -97,43 +100,83 @@ export default function SearchTrainPage() {
     };
   }, []);
 
-  const handleSearch = () => {
+  const handleSearch = async () => {
     const q = query.trim();
     if (!q) {
       toast.error("Please enter a train number or name");
       return;
     }
-    let dataset: any[] = [];
-    let metaTs: string | null = null;
+
     try {
-      const raw = localStorage.getItem("live_map_cache");
-      if (raw) {
-        const cached = JSON.parse(raw);
-        dataset = Array.isArray(cached?.data) ? cached.data : [];
-        metaTs = String(cached?.meta?.timestamp ?? "") || null;
-        console.log("[DATA] loaded from local cache; count:", dataset.length);
+      let directory: Array<{ train_number: string; train_name: string }> = [];
+      try {
+        const cached = localStorage.getItem("railradar_train_directory_v1");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          const raw = parsed?.data ?? parsed;
+          if (Array.isArray(raw)) {
+            directory = raw.map((item: any) => ({
+              train_number: String(item?.train_number ?? item?.trainNumber ?? item?.number ?? ""),
+              train_name: String(item?.train_name ?? item?.trainName ?? item?.name ?? ""),
+            })).filter((item) => item.train_number);
+          }
+        }
+      } catch (error) {
+        console.warn("[RAILRADAR] Could not read train directory cache:", error);
       }
-    } catch {}
-    const isNum = /^\d{3,6}$/.test(q);
-    const match = dataset.find((t) => {
-      const num = String(t?.train_number ?? "").toUpperCase();
-      const name = String(t?.train_name ?? "").toUpperCase();
-      const qq = q.toUpperCase();
-      return isNum ? num === qq : name.includes(qq);
-    });
-    if (!match) {
-      toast.error("Train not found in local dataset");
+
+      const isNum = /^\\d{1,6}$/.test(q);
+      let selected = isNum
+        ? { train_number: q, train_name: q }
+        : directory.find((item) => item.train_name.toLowerCase() === q.toLowerCase()) ??
+          directory.find((item) => item.train_name.toLowerCase().includes(q.toLowerCase()));
+
+      if (!selected && !isNum && directory.length === 0) {
+        toast.error("Train names are not cached yet. Open the train map once to load the train directory, or search by train number.");
+        return;
+      }
+      if (!selected) {
+        toast.error("Train not found in the local train directory");
+        setFoundTrain(null);
+        setTrainImg(null);
+        return;
+      }
+
+      const response = await convex.action(api.railradar.getTrainLive, {
+        trainNumber: selected.train_number,
+      });
+      const live = response?.data ?? response;
+      const current = live?.currentStation ?? live?.current_station ?? live?.current ?? {};
+      const next = live?.nextStation ?? live?.next_station ?? live?.next ?? {};
+      const currentDetails = current?.station ?? current;
+      const nextDetails = next?.station ?? next;
+
+      const normalized = {
+        ...live,
+        train_number: String(live?.trainNumber ?? live?.train_number ?? selected.train_number),
+        train_name: String(live?.trainName ?? live?.train_name ?? selected.train_name),
+        current_station_name: String(live?.current_station_name ?? currentDetails?.name ?? currentDetails?.stationName ?? currentDetails?.station_name ?? ""),
+        current_station: String(live?.current_station ?? currentDetails?.code ?? currentDetails?.stationCode ?? ""),
+        next_station_name: String(live?.next_station_name ?? nextDetails?.name ?? nextDetails?.stationName ?? nextDetails?.station_name ?? ""),
+        next_station: String(live?.next_station ?? nextDetails?.code ?? nextDetails?.stationCode ?? ""),
+        mins_since_dep: live?.mins_since_dep ?? live?.minutesSinceDeparture ?? "",
+        departure_minutes: live?.departure_minutes ?? live?.departureMinutes ?? "",
+        next_arrival_minutes: live?.next_arrival_minutes ?? live?.nextArrivalMinutes ?? "",
+        curr_distance: live?.curr_distance ?? live?.currentDistance ?? "",
+        next_distance: live?.next_distance ?? live?.nextDistance ?? "",
+      };
+
+      setFoundTrain(normalized);
+      setLastUpdateTs(new Date().toISOString());
+      const img = await getWikipediaTrainImage(normalized.train_name || normalized.train_number);
+      setTrainImg(img);
+      console.log("[RAILRADAR] fetched individual train status:", selected.train_number);
+    } catch (error) {
+      console.error("[RAILRADAR] Individual train search failed:", error);
+      toast.error(error instanceof Error ? error.message : "Could not fetch train status");
       setFoundTrain(null);
       setTrainImg(null);
-      return;
     }
-    console.log("[SEARCH] matched train from local dataset:", match?.train_number, match?.train_name);
-    setFoundTrain(match);
-    setLastUpdateTs(metaTs);
-    (async () => {
-      const img = (await getWikipediaTrainImage(String(match?.train_name || match?.train_number || q))) || null;
-      setTrainImg(img);
-    })();
   };
 
   useEffect(() => {
