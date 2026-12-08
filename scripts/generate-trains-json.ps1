@@ -98,7 +98,7 @@ foreach ($detail in $detailData) {
   }
 }
 
-$trains = @($byNumber.Values | Sort-Object { [long]$_.train_number })
+$trains = @($byNumber.Values | Sort-Object { [string]$_.train_number })
 $parentDirectory = Split-Path -Parent $OutputPath
 if ($parentDirectory -and -not (Test-Path $parentDirectory)) {
   New-Item -ItemType Directory -Path $parentDirectory -Force | Out-Null
