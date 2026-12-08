@@ -110,7 +110,7 @@ export default function SearchTrainPage() {
 
     try {
       const directory = await loadTrainDirectory();
-      const isNum = /^\\d{1,6}$/.test(q);
+      const isNum = /^\d{1,6}$/.test(q);
       const selected = isNum
         ? directory.find((item) => item.train_number === q) ?? { train_number: q, train_name: q }
         : directory.find((item) => item.train_name.toLowerCase() === q.toLowerCase()) ??
