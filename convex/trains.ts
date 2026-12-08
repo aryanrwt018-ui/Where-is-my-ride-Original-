@@ -83,7 +83,7 @@ export const railwayEngineStatus = action({
     }
 
     const date = args.date?.trim();
-    if (date && !/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       throw new Error("Invalid journey date; expected YYYY-MM-DD");
     }
     const query = date ? `?date=${encodeURIComponent(date)}` : "";
