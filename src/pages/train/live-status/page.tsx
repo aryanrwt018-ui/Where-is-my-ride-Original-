@@ -169,7 +169,7 @@ export default function LiveStatusPage() {
   const fetchLiveTrain = useCallback(async () => {
     try {
       const num = String(trainNo).trim();
-      if (!/^\\d{1,6}$/.test(num)) {
+      if (!/^\d{1,6}$/.test(num)) {
         setTrainStatus(null);
         return;
       }
