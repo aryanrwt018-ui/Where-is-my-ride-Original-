@@ -7,7 +7,8 @@ import Globe3DCesium from "@/components/globe-3d-cesium.tsx";
 import type { MarkerData } from "@/components/globe-3d-cesium.tsx";
 import { RotateCw } from "lucide-react";
 import { loadStations } from "@/lib/stations.ts";
-import { formatMinutesToClockString, formatRelativeUpdateTime, parseMinutesAny } from "@/lib/train-time.ts";
+import { loadTrainDirectory } from "@/lib/trains.ts";
+import { formatMinutesToClockString, formatRelativeUpdateTime } from "@/lib/train-time.ts";
 import { useConvex } from "convex/react";
 import { api } from "@/convex/_generated/api";
 
@@ -45,6 +46,56 @@ const DEFAULT_STATIONS: MarkerData[] = [
   { id: "ST", label: "Surat", lat: 21.1702, lng: 72.8311 },
 ];
 
+
+// Extract a valid Indian train position from the Railway Engine response.
+// Handles common flat and nested API response shapes without inventing coordinates.
+function findTrainCoordinates(payload: any): { lat: number; lng: number } | null {
+  const queue: Array<{ value: any; depth: number }> = [{ value: payload, depth: 0 }];
+  const seen = new Set<any>();
+  const pairs = [
+    ["latitude", "longitude"],
+    ["lat", "lng"],
+    ["lat", "lon"],
+    ["current_lat", "current_lng"],
+    ["currentLat", "currentLng"],
+    ["currentLatitude", "currentLongitude"],
+    ["train_latitude", "train_longitude"],
+  ];
+
+  while (queue.length) {
+    const { value, depth } = queue.shift()!;
+    if (!value || typeof value !== "object" || seen.has(value) || depth > 5) continue;
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+      if (value.length >= 2 && !Array.isArray(value[0])) {
+        const geoJson = normalize(Number(value[1]), Number(value[0]));
+        const direct = normalize(Number(value[0]), Number(value[1]));
+        const point = geoJson && geoJson.lat >= 6 && geoJson.lat <= 37 && geoJson.lng >= 68 && geoJson.lng <= 98
+          ? geoJson
+          : direct;
+        if (point && point.lat >= 6 && point.lat <= 37 && point.lng >= 68 && point.lng <= 98) return point;
+      }
+      for (const child of value) queue.push({ value: child, depth: depth + 1 });
+      continue;
+    }
+
+    for (const [latKey, lngKey] of pairs) {
+      const latValue = value[latKey];
+      const lngValue = value[lngKey];
+      if (latValue !== undefined && lngValue !== undefined) {
+        const point = normalize(Number(latValue), Number(lngValue));
+        if (point && point.lat >= 6 && point.lat <= 37 && point.lng >= 68 && point.lng <= 98) return point;
+      }
+    }
+
+    for (const child of Object.values(value)) {
+      if (child && typeof child === "object") queue.push({ value: child, depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
 export default function TrainPage() {
   const convex = useConvex();
   const env = (import.meta as unknown as { env?: Record<string, string> }).env;
@@ -71,7 +122,6 @@ export default function TrainPage() {
     cached: false,
   });
   const base = satellite ? "satellite" : "map";
-  const [liveTrains, setLiveTrains] = useState<any[]>([]);
   const [lastUpdateTs, setLastUpdateTs] = useState<string | null>(null);
   const [selectedTrainInfo, setSelectedTrainInfo] = useState<any | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{
@@ -223,68 +273,21 @@ export default function TrainPage() {
     };
   }, [reloadKey]);
 
-  // Load the train directory from this browser's cache; call RailRadar only on a cache miss.
+  // Load the committed local train directory. No RailRadar directory request is made by the app.
   useEffect(() => {
     let canceled = false;
-    const cacheKey = "railradar_train_directory_v1";
-
-    const normalizeDirectory = (payload: any) => {
-      const raw = payload?.data ?? payload;
-      if (Array.isArray(raw)) {
-        return raw
-          .map((item: any) => ({
-            train_number: String(item?.train_number ?? item?.trainNumber ?? item?.number ?? ""),
-            train_name: String(item?.train_name ?? item?.trainName ?? item?.name ?? ""),
-          }))
-          .filter((item: any) => item.train_number);
-      }
-      if (raw && typeof raw === "object") {
-        return Object.entries(raw).map(([number, name]) => ({
-          train_number: String(number),
-          train_name: String(name ?? ""),
-        }));
-      }
-      return [];
-    };
-
     const loadDirectory = async () => {
+      setTrainDirectoryLoading(true);
       try {
-        const cachedRaw = localStorage.getItem(cacheKey);
-        if (cachedRaw) {
-          const cachedItems = normalizeDirectory(JSON.parse(cachedRaw));
-          if (cachedItems.length) {
-            if (!canceled) setTrainDirectory(cachedItems);
-            return;
-          }
-        }
+        const items = await loadTrainDirectory();
+        if (!canceled) setTrainDirectory(items);
       } catch (error) {
-        console.warn("[RAILRADAR] Could not read cached train directory:", error);
-      }
-
-      if (!canceled) setTrainDirectoryLoading(true);
-      try {
-        const response = await convex.action(api.railradar.getTrainDirectory, {});
-        const items = normalizeDirectory(response);
-        if (!items.length) throw new Error("The train directory was empty or had an unexpected format");
-        if (canceled) return;
-        setTrainDirectory(items);
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify({
-            data: items,
-            fetchedAt: Date.now(),
-            sourceTimestamp: response?.meta?.timestamp ?? null,
-          }));
-        } catch (error) {
-          console.warn("[RAILRADAR] Could not cache train directory:", error);
-        }
-      } catch (error) {
-        console.error("[RAILRADAR] Train directory fetch failed:", error);
-        if (!canceled) toast.error("Could not load the train directory. Please try again later.");
+        console.error("[TRAINS] Could not load public/trains.json:", error);
+        if (!canceled) toast.error("Local train data is missing. Generate public/trains.json using the one-time script.");
       } finally {
         if (!canceled) setTrainDirectoryLoading(false);
       }
     };
-
     void loadDirectory();
     return () => { canceled = true; };
   }, []);
@@ -294,113 +297,77 @@ export default function TrainPage() {
     setSelectedTrainInfo(null);
     setSelectedTarget(null);
     try {
-      const response = await convex.action(api.railradar.getTrainLive, {
+      // The home map uses Railway Engine only; RailRadar remains reserved for
+      // explicit train-status and station-related searches on their own pages.
+      const railwayEnginePayload = await convex.action(api.trains.railwayEngineStatus, {
         trainNumber: train.train_number,
       });
-      const live = response?.data ?? response;
-      setSelectedTrainInfo(live);
-      setSelectedTrainImg(await getWikipediaTrainImage(
-        String(live?.trainName ?? live?.train_name ?? train.train_name ?? train.train_number),
-      ));
-      try {
-        window.dispatchEvent(new CustomEvent("select-train", {
-          detail: { trainNumber: train.train_number, flyTo: true },
-        }));
-      } catch {}
+      setSelectedTrainInfo(railwayEnginePayload);
+
+      const coordinates = findTrainCoordinates(railwayEnginePayload);
+      if (coordinates) {
+        const marker: MarkerData = {
+          id: train.train_number,
+          label: train.train_name || train.train_number,
+          lat: coordinates.lat,
+          lng: coordinates.lng,
+        };
+        setTrains((previous) => [
+          ...previous.filter((item) => item.id !== train.train_number),
+          marker,
+        ]);
+        setSelectedTarget({
+          id: train.train_number,
+          current: [coordinates.lat, coordinates.lng],
+          next: [coordinates.lat, coordinates.lng],
+        });
+        setCenter({ lat: coordinates.lat, lng: coordinates.lng });
+        setZoomLevel(6);
+        setLastUpdateTs(new Date().toISOString());
+      } else {
+        setSelectedTarget(null);
+        console.warn("[RAILWAY ENGINE] No recognized latitude/longitude fields in response:", railwayEnginePayload);
+        toast.error("Status received, but its coordinate fields were not recognized.");
+      }
+
+      setSelectedTrainImg(await getWikipediaTrainImage(train.train_name || train.train_number));
     } catch (error) {
-      console.error("[RAILRADAR] Selected train live fetch failed:", error);
-      toast.error(error instanceof Error ? error.message : "Could not fetch live train details");
+      console.error("[RAILWAY ENGINE] Selected train fetch failed:", error);
+      toast.error(error instanceof Error ? error.message : "Could not fetch live train coordinates");
     } finally {
       setTrainLiveLoading(false);
     }
   }
 
+  // Render illustrative train markers without making a bulk live-map API request.
+  // Their positions are placeholders until an individual train is fetched.
   useEffect(() => {
-    let canceled = false;
-    let timer: number | null = null;
-    const keyName = "live_map_cache";
-    try {
-      console.log("[Frontend] Attempting to load live_map_cache from localStorage");
-      const raw = localStorage.getItem(keyName);
-      if (raw) {
-        const cached = JSON.parse(raw);
-        const list: any[] = Array.isArray(cached?.data) ? cached.data : [];
-        const metaTs: string | undefined = String(cached?.meta?.timestamp ?? "");
-        console.log("[Frontend] Cache load success; items:", list.length, "timestamp:", metaTs);
-        setLiveTrains(list);
-        setLastUpdateTs(metaTs || null);
-        const markers: MarkerData[] = list
-          .map((t: any) => {
-            const id = String(t?.train_number ?? "");
-            const label = String(t?.train_name ?? id);
-            const lat = Number(t?.current_lat);
-            const lng = Number(t?.current_lng);
-            if (!id || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-            return { id, label, lat, lng };
-          })
-          .filter(Boolean) as MarkerData[];
-        setTrains(markers);
-        if (markers.length) {
-          const sum = markers.reduce((acc, m) => ({ lat: acc.lat + m.lat, lng: acc.lng + m.lng }), { lat: 0, lng: 0 });
-          const avg = { lat: sum.lat / markers.length, lng: sum.lng / markers.length };
-          setCenter(avg);
-          setZoomLevel(4);
-        }
-      }
-    } catch {}
-    const run = async () => {
-      try {
-        console.log("[Frontend] Requesting live map from Convex");
-        const ts = lastUpdateTs ? Date.parse(String(lastUpdateTs)) : NaN;
-        const now = Date.now();
-        if (Number.isFinite(ts) && now - ts < 30000) {
-          console.log("[DATA] skip backend refresh; cache age <", (now - ts), "ms");
-          return;
-        }
-        
-        const d = await convex.action(api.railradar.getLiveMap, {});
-        console.log("[Frontend] Convex action response received");
-        
-        const list: any[] = Array.isArray(d?.data) ? d.data : [];
-        const metaTs: string | undefined = String(d?.meta?.timestamp ?? "");
-        if (canceled) return;
-        console.log("[DATA] loaded from backend refresh; items:", list.length, "timestamp:", metaTs);
-        setLiveTrains(list);
-        setLastUpdateTs(metaTs || null);
-        try {
-          console.log("[Frontend] Saving live_map_cache to localStorage");
-          localStorage.setItem(keyName, JSON.stringify(d));
-        } catch {}
-        const markers: MarkerData[] = list
-          .map((t: any) => {
-            const id = String(t?.train_number ?? "");
-            const label = String(t?.train_name ?? id);
-            const lat = Number(t?.current_lat);
-            const lng = Number(t?.current_lng);
-            if (!id || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-            return { id, label, lat, lng };
-          })
-          .filter(Boolean) as MarkerData[];
-        setTrains(markers);
-        if (markers.length) {
-          const sum = markers.reduce((acc, m) => ({ lat: acc.lat + m.lat, lng: acc.lng + m.lng }), { lat: 0, lng: 0 });
-          const avg = { lat: sum.lat / markers.length, lng: sum.lng / markers.length };
-    setCenter(avg);
-setZoomLevel(4);
-        }
-      } catch (error) {
-        console.error("[RAILRADAR] Live map refresh failed:", error);
-      }
-    };
-    run();
-   timer = window.setInterval(run, 300000) as unknown as number;
-    return () => {
-      canceled = true;
-      if (timer) {
-        try { window.clearInterval(timer); } catch {}
-      }
-    };
-  }, []);
+    if (!trainDirectory.length) {
+      setTrains([]);
+      return;
+    }
+    const placeholders: MarkerData[] = trainDirectory.slice(0, 100).map((item, index) => {
+      const seed = Number(item.train_number) || index + 1;
+      const lat = 8.5 + ((seed * 37 + index * 19) % 2300) / 100;
+      const lng = 69.5 + ((seed * 53 + index * 29) % 2500) / 100;
+      return {
+        id: item.train_number,
+        label: `${item.train_name || item.train_number} (illustrative)`,
+        lat,
+        lng,
+      };
+    });
+    setTrains((previous) => {
+      const previousById = new Map(previous.map((marker) => [marker.id, marker]));
+      return placeholders.map((marker) => {
+        const existing = previousById.get(marker.id);
+        return existing && (existing.lat !== marker.lat || existing.lng !== marker.lng)
+          ? existing
+          : marker;
+      });
+    });
+  }, [trainDirectory]);
+
   return (
     <div className="relative h-full w-full">
       <Globe3DCesium
@@ -412,25 +379,8 @@ setZoomLevel(4);
         }}
         onTrainSelect={(t) => {
           const num = String(t.id);
-          const found = liveTrains.find((x: any) => String(x?.train_number ?? "").toUpperCase() === num.toUpperCase());
-          if (found) {
-            console.log("[SEARCH] matched train from local dataset:", found?.train_number, found?.train_name);
-            setSelectedTrainInfo(found);
-            (async () => {
-              const img = (await getWikipediaTrainImage(String(found?.train_name || found?.train_number || num))) || null;
-              setSelectedTrainImg(img);
-            })();
-            const cLat = Number(found?.current_lat);
-            const cLng = Number(found?.current_lng);
-            const nLat = Number(found?.next_lat);
-            const nLng = Number(found?.next_lng);
-            if (Number.isFinite(cLat) && Number.isFinite(cLng) && Number.isFinite(nLat) && Number.isFinite(nLng)) {
-              const eta = parseMinutesAny((found as any)?.next_arrival_minutes);
-              setSelectedTarget({ id: num, current: [cLat, cLng], next: [nLat, nLng], lastUpdated: lastUpdateTs || undefined, etaMinutes: eta });
-            } else {
-              setSelectedTarget(null);
-            }
-          }
+          const found = trainDirectory.find((item) => item.train_number.toUpperCase() === num.toUpperCase());
+          if (found) void fetchSelectedTrain(found);
         }}
         suppressInfoPanel
         resetViewToken={resetToken}
@@ -481,6 +431,9 @@ setZoomLevel(4);
         <h2 className="text-lg font-bold text-white drop-shadow-lg">
           Indian Railways
         </h2>
+        <p className="text-[11px] text-white/70 drop-shadow">
+          Train icons are illustrative until you fetch a train.
+        </p>
         {status.unavailable && (
           <Card className="mt-2 w-fit border-amber-400 bg-amber-100/30 text-amber-900 dark:border-amber-500 dark:bg-amber-900/20 dark:text-amber-200">
             <CardContent className="py-2 text-xs">
