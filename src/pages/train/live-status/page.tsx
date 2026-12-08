@@ -169,12 +169,12 @@ export default function LiveStatusPage() {
   const fetchLiveTrain = useCallback(async () => {
     try {
       const num = String(trainNo).trim();
-      if (!/^\\d{1,6}$/.test(num)) {
+      if (!/^\d{1,6}$/.test(num)) {
         setTrainStatus(null);
         return;
       }
 
-      const dateDigits = String(trainDate).replace(/\\D/g, "");
+      const dateDigits = String(trainDate).replace(/\D/g, "");
       const journeyDate = dateDigits.length === 8
         ? `${dateDigits.slice(0, 4)}-${dateDigits.slice(4, 6)}-${dateDigits.slice(6, 8)}`
         : undefined;
