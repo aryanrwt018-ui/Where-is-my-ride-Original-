@@ -78,7 +78,7 @@ export const railwayEngineStatus = action({
     }
 
     const trainNumber = args.trainNumber.trim();
-    if (!/^\\d{1,6}$/.test(trainNumber)) {
+    if (!/^\d{1,6}$/.test(trainNumber)) {
       throw new Error("Invalid train number");
     }
 
