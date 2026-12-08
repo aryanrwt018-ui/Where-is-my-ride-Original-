@@ -7,7 +7,7 @@ import Globe3DCesium from "@/components/globe-3d-cesium.tsx";
 import type { MarkerData } from "@/components/globe-3d-cesium.tsx";
 import { RotateCw } from "lucide-react";
 import { loadStations } from "@/lib/stations.ts";
-import { formatMinutesToClockString, formatRelativeUpdateTime, parseMinutesAny } from "@/lib/train-time.ts";
+import { formatMinutesToClockString, formatRelativeUpdateTime } from "@/lib/train-time.ts";
 import { useConvex } from "convex/react";
 import { api } from "@/convex/_generated/api";
 
@@ -121,7 +121,7 @@ export default function TrainPage() {
     cached: false,
   });
   const base = satellite ? "satellite" : "map";
-  const [liveTrains, setLiveTrains] = useState<any[]>([]);
+  const 
   const [lastUpdateTs, setLastUpdateTs] = useState<string | null>(null);
   const [selectedTrainInfo, setSelectedTrainInfo] = useState<any | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{
