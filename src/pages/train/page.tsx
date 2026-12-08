@@ -97,10 +97,15 @@ function findRailRadarCoordinates(payload: any): { lat: number; lng: number } | 
 function findRailRadarRouteCoordinates(payload: any): Array<[number, number]> {
   const data = payload?.data ?? payload;
   const candidates = [
+    // RailRadar's documented response wraps the GeoJSON Feature in data.geojson.
+    data?.geojson,
+    data?.geojson?.geometry,
     data?.geometry,
     data?.routeGeometry,
     data?.route?.geometry,
     data?.routeGeometry?.geometry,
+    payload?.geojson,
+    payload?.geojson?.geometry,
     payload?.geometry,
     payload?.routeGeometry,
   ];
