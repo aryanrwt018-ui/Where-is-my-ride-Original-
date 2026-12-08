@@ -44,27 +44,11 @@ export default function LiveStatusPage() {
   const [trainNo, setTrainNo] = useState("12565");
   const [trainDate, setTrainDate] = useState<string>(formatYYYYMMDD(new Date()));
   const [trainStatus, setTrainStatus] = useState<any | null>(null);
-  const [dataset, setDataset] = useState<any[]>([]);
   const [lastTs, setLastTs] = useState<string | null>(null);
   const PLACEHOLDER_IMG =
     'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="%23222"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="%23aaa" font-size="16" font-family="sans-serif">No image</text></svg>';
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem("live_map_cache");
-      if (raw) {
-        const cached = JSON.parse(raw);
-        const list = Array.isArray(cached?.data) ? cached.data : [];
-        const ts: string | undefined = String(cached?.meta?.timestamp ?? "");
-        console.log("[DATA] loaded from local cache; count:", list.length, "timestamp:", ts);
-        setDataset(list);
-        setLastTs(ts || null);
-      }
-    } catch {
-      setDataset([]);
-      setLastTs(null);
-    }
-  }, []);
+
 
   async function getWikipediaTrainImage(nameOrNum: string): Promise<string | null> {
     const clean = String(nameOrNum || "").trim();
@@ -107,64 +91,47 @@ export default function LiveStatusPage() {
 
   const fetchLiveStation = useCallback(async () => {
     try {
-      const code = String(stationCode).toUpperCase();
-      const windowMins = Number(hours) * 60;
-      const getVal = (obj: any, keys: string[]) => {
-        for (const k of keys) {
-          const v = obj?.[k];
-          if (v !== undefined && v !== null && String(v).length > 0) return v;
-        }
-        return undefined;
-      };
-      const toUpper = (v: any) => String(v ?? "").toUpperCase();
-      const parseMinutes = (v: any) => {
-        const n = parseMinutesAny(v);
-        return Number.isFinite(n) ? n : Infinity;
-      };
-      const isNextStationMatch = (t: any) => {
-        const codeVal = getVal(t, ["next_station", "nextStation", "next_station_code", "NextStationCode"]);
-        return toUpper(codeVal) === code;
-      };
-      const isCurrentStationMatch = (t: any) => {
-        const codeVal = getVal(t, ["current_station", "currentStation", "current_station_code", "CurrentStationCode"]);
-        return toUpper(codeVal) === code;
-      };
-      const arrivalMins = (t: any) => {
-        const v = getVal(t, ["next_arrival_minutes", "arrival_minutes", "eta_minutes", "ETA"]);
-        return parseMinutes(v);
-      };
-      const base = dataset.filter((t) => {
-        const matchNext = isNextStationMatch(t) && arrivalMins(t) <= windowMins;
-        const matchCurrent = isCurrentStationMatch(t);
-        return matchNext || matchCurrent;
+      const code = String(stationCode).trim().toUpperCase();
+      const response = await convex.action(api.railradar.getStationLiveBoard, {
+        stationCode: code,
+        hours,
       });
-      const mapped = await Promise.all(
-        base.map(async (t) => {
-          const number = String(t?.train_number ?? "");
-          const name = String(t?.train_name ?? "");
-          const img = (await getWikipediaTrainImage(name || number)) || PLACEHOLDER_IMG;
-          return {
-            number,
-            name,
-            source: String(t?.source ?? t?.src ?? ""),
-            destination: String(t?.destination ?? t?.dest ?? ""),
-            currentStationName: String(t?.current_station_name ?? t?.CurrentStationName ?? ""),
-            currentStationCode: String(t?.current_station ?? t?.CurrentStationCode ?? ""),
-            nextStationName: String(t?.next_station_name ?? t?.NextStationName ?? ""),
-            nextStationCode: String(t?.next_station ?? t?.NextStationCode ?? ""),
-            expectedArrival: String(getVal(t, ["next_arrival_minutes", "arrival_minutes", "eta_minutes", "ETA"]) ?? ""),
-            expectedArrivalTime: formatArrivalTime(lastTs, getVal(t, ["next_arrival_minutes", "arrival_minutes", "eta_minutes", "ETA"])),
-            delayArrival: String(t?.delayArrival ?? ""),
-            img,
-          };
-        }),
-      );
-      console.log("[SEARCH] matched trains at station from local dataset:", mapped.length);
+      const data = response?.data ?? response;
+      const stationName = String(data?.station?.name ?? code);
+      const rows = Array.isArray(data?.trains) ? data.trains : [];
+      const mapped = await Promise.all(rows.map(async (item: any) => {
+        const train = item?.train ?? {};
+        const stop = item?.stop ?? {};
+        const live = item?.live ?? {};
+        const name = String(train?.name ?? "");
+        const number = String(train?.number ?? "");
+        const img = (await getWikipediaTrainImage(name || number)) || PLACEHOLDER_IMG;
+        const arrival = String(live?.expectedArrivalTime ?? stop?.arrival ?? "");
+        const departure = String(live?.expectedDepartureTime ?? stop?.departure ?? "");
+        const formatBoardTime = (value: string) =>
+          value.includes("T") ? formatLocalTimeFromISO(value) : value || "--";
+        return {
+          number,
+          name,
+          source: String(train?.source ?? ""),
+          destination: String(train?.destination ?? ""),
+          stationName,
+          stationCode: code,
+          liveType: String(live?.type ?? "scheduled"),
+          expectedArrivalTime: formatBoardTime(arrival),
+          expectedDepartureTime: formatBoardTime(departure),
+          delayArrival: String(live?.delayMinutes ?? "0"),
+          platform: String(stop?.platform ?? ""),
+          img,
+        };
+      }));
       setStationTrains(mapped);
-    } catch {
+      setLastTs(String(response?.meta?.timestamp ?? new Date().toISOString()));
+    } catch (error) {
+      console.error("[RAILRADAR] Station live-board lookup failed:", error);
       setStationTrains([]);
     }
-  }, [dataset, stationCode, hours]);
+  }, [convex, stationCode, hours]);
 
   const fetchLiveTrain = useCallback(async () => {
     try {
@@ -266,7 +233,7 @@ export default function LiveStatusPage() {
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center justify-between">
               <span>Trains at Station</span>
-              <span className="text-xs text-muted-foreground">Using local cached dataset {lastTs ? `(${localeTs(lastTs)})` : ""}</span>
+              <span className="text-xs text-muted-foreground">Live station board {lastTs ? `(${localeTs(lastTs)})` : ""}</span>
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -307,18 +274,20 @@ export default function LiveStatusPage() {
                         <div className="font-semibold text-foreground">{t.name} ({t.number})</div>
                         <div className="text-xs text-muted-foreground">{t.source} → {t.destination}</div>
                         <div className="mt-1 text-xs">
-                          <span className="font-medium text-foreground">Current:</span> {t.currentStationName} ({t.currentStationCode})
+                          <span className="font-medium text-foreground">Station:</span> {t.stationName} ({t.stationCode})
                         </div>
                         <div className="text-xs">
-                          <span className="font-medium text-foreground">Next:</span> {t.nextStationName} ({t.nextStationCode})
+                          <span className="font-medium text-foreground">State:</span> {t.liveType}
                         </div>
                       </div>
                       <div className="text-right">
                         <div className="text-xs text-muted-foreground">Arr {t.expectedArrivalTime}</div>
+                        <div className="text-xs text-muted-foreground">Dep {t.expectedDepartureTime}</div>
+                        <div className="text-xs text-muted-foreground">Platform {t.platform || "-"}</div>
                         <div className="text-xs">
                           <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
                             <WifiOff className="h-3 w-3" />
-                            {t.delayArrival || "RT"}
+                            {t.delayArrival} min delay
                           </span>
                         </div>
                       </div>
