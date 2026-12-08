@@ -62,3 +62,47 @@ export const railradarTrain = action({
     }));
   },
 });
+
+
+/**
+ * Fetch one train's live status and coordinates from Railway Engine.
+ * The API key remains in Convex and is never exposed to the browser.
+ */
+export const railwayEngineStatus = action({
+  args: { trainNumber: v.string() },
+  handler: async (_ctx, args) => {
+    "use node";
+    const apiKey = process.env.RAILWAY_API_KEY;
+    if (!apiKey) {
+      throw new Error("RAILWAY_API_KEY is not set in Convex environment variables");
+    }
+
+    const trainNumber = args.trainNumber.trim();
+    if (!/^\\d{1,6}$/.test(trainNumber)) {
+      throw new Error("Invalid train number");
+    }
+
+    const res = await fetch(
+      `https://railway-engine.apkscope.workers.dev/v1/train/${encodeURIComponent(trainNumber)}/status`,
+      {
+        method: "GET",
+        headers: {
+          "x-api-key": apiKey,
+          accept: "application/json",
+        },
+      },
+    );
+
+    if (!res.ok) {
+      const body = await res.text();
+      console.error("[RAILWAY ENGINE] Status request failed:", {
+        trainNumber,
+        status: res.status,
+        body,
+      });
+      throw new Error(`Railway Engine status request failed: ${res.status}`);
+    }
+
+    return await res.json();
+  },
+});
