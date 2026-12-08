@@ -47,50 +47,46 @@ const DEFAULT_STATIONS: MarkerData[] = [
 ];
 
 
-// Extract a valid Indian train position from the Railway Engine response.
-// Handles common flat and nested API response shapes without inventing coordinates.
-function findTrainCoordinates(payload: any): { lat: number; lng: number } | null {
-  const queue: Array<{ value: any; depth: number }> = [{ value: payload, depth: 0 }];
-  const seen = new Set<any>();
-  const pairs = [
-    ["latitude", "longitude"],
-    ["lat", "lng"],
-    ["lat", "lon"],
-    ["current_lat", "current_lng"],
-    ["currentLat", "currentLng"],
-    ["currentLatitude", "currentLongitude"],
-    ["train_latitude", "train_longitude"],
+// Read GPS coordinates only from RailRadar's live-position fields.
+// Do not scan route stops or origin/destination coordinates: those are not the train's current position.
+function findRailRadarCoordinates(payload: any): { lat: number; lng: number } | null {
+  const data = payload?.data ?? payload;
+  const candidates = [
+    data?.currentLocation,
+    data?.position,
+    data?.livePosition,
+    data?.gpsPosition,
+    data?.location,
+    payload?.currentLocation,
+    payload?.position,
   ];
 
-  while (queue.length) {
-    const { value, depth } = queue.shift()!;
-    if (!value || typeof value !== "object" || seen.has(value) || depth > 5) continue;
-    seen.add(value);
-
-    if (Array.isArray(value)) {
-      if (value.length >= 2 && !Array.isArray(value[0])) {
-        const geoJson = normalize(Number(value[1]), Number(value[0]));
-        const direct = normalize(Number(value[0]), Number(value[1]));
-        const point = geoJson && geoJson.lat >= 6 && geoJson.lat <= 37 && geoJson.lng >= 68 && geoJson.lng <= 98
-          ? geoJson
-          : direct;
-        if (point && point.lat >= 6 && point.lat <= 37 && point.lng >= 68 && point.lng <= 98) return point;
-      }
-      for (const child of value) queue.push({ value: child, depth: depth + 1 });
-      continue;
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const lat = Number(candidate.latitude ?? candidate.lat);
+    const lng = Number(candidate.longitude ?? candidate.lng ?? candidate.lon);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= 6 && lat <= 37 &&
+      lng >= 68 && lng <= 98
+    ) {
+      return { lat, lng };
     }
 
-    for (const [latKey, lngKey] of pairs) {
-      const latValue = value[latKey];
-      const lngValue = value[lngKey];
-      if (latValue !== undefined && lngValue !== undefined) {
-        const point = normalize(Number(latValue), Number(lngValue));
-        if (point && point.lat >= 6 && point.lat <= 37 && point.lng >= 68 && point.lng <= 98) return point;
+    const coordinates = candidate.coordinates;
+    if (Array.isArray(coordinates) && coordinates.length >= 2) {
+      // GeoJSON coordinates are [longitude, latitude].
+      const geoLng = Number(coordinates[0]);
+      const geoLat = Number(coordinates[1]);
+      if (
+        Number.isFinite(geoLat) &&
+        Number.isFinite(geoLng) &&
+        geoLat >= 6 && geoLat <= 37 &&
+        geoLng >= 68 && geoLng <= 98
+      ) {
+        return { lat: geoLat, lng: geoLng };
       }
-    }
-
-    for (const child of Object.values(value)) {
-      if (child && typeof child === "object") queue.push({ value: child, depth: depth + 1 });
     }
   }
   return null;
@@ -297,61 +293,75 @@ export default function TrainPage() {
     setSelectedTrainInfo(null);
     setSelectedTarget(null);
     try {
-      // The home map uses Railway Engine only; RailRadar remains reserved for
-      // explicit train-status and station-related searches on their own pages.
-      const railwayEnginePayload = await convex.action(api.trains.railwayEngineStatus, {
-        trainNumber: train.train_number,
-      });
+      // Railway Engine supplies the train's running status. RailRadar is called
+      // only for this explicit main-page selection, and is used only for GPS.
+      const [statusResult, gpsResult] = await Promise.allSettled([
+        convex.action(api.trains.railwayEngineStatus, {
+          trainNumber: train.train_number,
+        }),
+        convex.action(api.railradar.getTrainLive, {
+          trainNumber: train.train_number,
+        }),
+      ]);
+
+      if (statusResult.status === "rejected") {
+        throw statusResult.reason;
+      }
+
+      const railwayEnginePayload = statusResult.value;
       const responseStatus = String(railwayEnginePayload?.status ?? "");
       if (responseStatus && !["SUCCESS", "STALE_DATA"].includes(responseStatus)) {
         throw new Error(
           railwayEnginePayload?.error?.message || `Railway Engine returned ${responseStatus}`,
         );
       }
-      // Railway Engine wraps the actual train fields in response.data.
+
       const trainData = railwayEnginePayload?.data ?? railwayEnginePayload;
       setSelectedTrainInfo(trainData);
 
-      const coordinates = findTrainCoordinates(trainData);
-      if (coordinates) {
-        const marker: MarkerData = {
-          id: train.train_number,
-          label: train.train_name || train.train_number,
-          lat: coordinates.lat,
-          lng: coordinates.lng,
-        };
-        setTrains((previous) => [
-          ...previous.filter((item) => item.id !== train.train_number),
-          marker,
-        ]);
-        setSelectedTarget({
-          id: train.train_number,
-          current: [coordinates.lat, coordinates.lng],
-          next: [coordinates.lat, coordinates.lng],
-        });
-        setCenter({ lat: coordinates.lat, lng: coordinates.lng });
-        setZoomLevel(6);
-        setLastUpdateTs(
-          trainData?.position?.observedAt ||
-          trainData?.freshness?.observedAt ||
-          trainData?.freshness?.updatedAt ||
-          railwayEnginePayload?.meta?.generatedAt ||
-          new Date().toISOString(),
-        );
+      if (gpsResult.status === "fulfilled") {
+        const railRadarPayload = gpsResult.value;
+        const coordinates = findRailRadarCoordinates(railRadarPayload);
+        if (coordinates) {
+          const marker: MarkerData = {
+            id: train.train_number,
+            label: train.train_name || train.train_number,
+            lat: coordinates.lat,
+            lng: coordinates.lng,
+          };
+          setTrains((previous) => [
+            ...previous.filter((item) => item.id !== train.train_number),
+            marker,
+          ]);
+          setSelectedTarget({
+            id: train.train_number,
+            current: [coordinates.lat, coordinates.lng],
+            next: [coordinates.lat, coordinates.lng],
+          });
+          setCenter({ lat: coordinates.lat, lng: coordinates.lng });
+          setZoomLevel(6);
+          const gpsData = railRadarPayload?.data ?? railRadarPayload;
+          setLastUpdateTs(
+            gpsData?.currentLocation?.observedAt ||
+            gpsData?.lastUpdatedAt ||
+            railRadarPayload?.meta?.timestamp ||
+            new Date().toISOString(),
+          );
+        } else {
+          setSelectedTarget(null);
+          console.warn("[RAILRADAR] No live GPS coordinates in response:", railRadarPayload);
+          toast.error("Train status loaded, but RailRadar did not return GPS coordinates for this run.");
+        }
       } else {
         setSelectedTarget(null);
-        console.warn("[RAILWAY ENGINE] No GPS position available in response:", railwayEnginePayload);
-        toast.error(
-          trainData?.position
-            ? "Train status loaded, but its GPS coordinates were not recognized."
-            : "Train status loaded, but the API has no GPS position for this run yet.",
-        );
+        console.warn("[RAILRADAR] GPS lookup failed:", gpsResult.reason);
+        toast.error("Train status loaded, but the RailRadar GPS lookup failed.");
       }
 
       setSelectedTrainImg(await getWikipediaTrainImage(train.train_name || train.train_number));
     } catch (error) {
-      console.error("[RAILWAY ENGINE] Selected train fetch failed:", error);
-      toast.error(error instanceof Error ? error.message : "Could not fetch live train coordinates");
+      console.error("[RAILWAY ENGINE] Selected train status fetch failed:", error);
+      toast.error(error instanceof Error ? error.message : "Could not fetch train status");
     } finally {
       setTrainLiveLoading(false);
     }
