@@ -670,6 +670,11 @@ export default function Globe3DCesium({
           const lng = Number(c.lng);
           const cart = Cesium.Cartesian3.fromDegrees(lng, lat);
           ent.position = cart;
+          // Keep the visible label in sync when an illustrative placeholder becomes a fetched train.
+          try {
+            if (ent.label) ent.label.text = t.label;
+            if (ent.properties) ent.properties.name = new Cesium.ConstantProperty(t.label);
+          } catch {}
           return ent;
         };
         (viewer as any).__addStation = addStation;
