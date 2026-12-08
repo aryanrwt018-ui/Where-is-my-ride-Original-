@@ -85,3 +85,51 @@ export const getTrainLive = action({
     return payload;
   },
 });
+
+/**
+ * Fetch the live arrivals/departures board for one station.
+ */
+export const getStationLiveBoard = action({
+  args: {
+    stationCode: v.string(),
+    hours: v.optional(v.union(v.literal(2), v.literal(4), v.literal(6), v.literal(8))),
+  },
+  handler: async (_ctx, args) => {
+    const apiKey = process.env.RAILRADAR_API_KEY;
+    if (!apiKey) {
+      throw new Error("RAILRADAR_API_KEY is not set in Convex environment variables");
+    }
+
+    const stationCode = args.stationCode.trim().toUpperCase();
+    if (!/^[A-Z0-9]{1,10}$/.test(stationCode)) {
+      throw new Error("Invalid station code");
+    }
+
+    const hours = args.hours ?? 4;
+    const res = await fetch(
+      `https://api.railradar.in/v1/stations/${encodeURIComponent(stationCode)}/live?hours=${hours}`,
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json",
+        },
+      },
+    );
+
+    if (!res.ok) {
+      const body = await res.text();
+      console.error("[RAILRADAR] Station live-board request failed:", {
+        stationCode,
+        status: res.status,
+        body,
+      });
+      throw new Error(`RailRadar station board request failed: ${res.status}`);
+    }
+
+    const payload = await res.json();
+    if (!payload?.success || !payload?.data) {
+      throw new Error("RailRadar returned an invalid station live-board response");
+    }
+    return payload;
+  },
+});
