@@ -92,6 +92,93 @@ function findRailRadarCoordinates(payload: any): { lat: number; lng: number } | 
   return null;
 }
 
+
+// Extract the RailRadar route's GeoJSON LineString. Coordinates are [longitude, latitude].
+function findRailRadarRouteCoordinates(payload: any): Array<[number, number]> {
+  const data = payload?.data ?? payload;
+  const candidates = [
+    data?.geometry,
+    data?.routeGeometry,
+    data?.route?.geometry,
+    data?.routeGeometry?.geometry,
+    payload?.geometry,
+    payload?.routeGeometry,
+  ];
+  for (const candidate of candidates) {
+    const geometry = candidate?.type === "Feature" ? candidate.geometry : candidate;
+    const raw = geometry?.type === "LineString"
+      ? geometry.coordinates
+      : geometry?.type === "MultiLineString"
+        ? geometry.coordinates?.[0]
+        : null;
+    if (!Array.isArray(raw)) continue;
+    const points = raw.map((point: any) => [Number(point?.[0]), Number(point?.[1])] as [number, number])
+      .filter((point: [number, number]) =>
+        Number.isFinite(point[0]) && Number.isFinite(point[1]) &&
+        point[0] >= 68 && point[0] <= 98 && point[1] >= 6 && point[1] <= 37
+      );
+    if (points.length >= 2) return points;
+  }
+  const features = payload?.features ?? data?.features;
+  if (Array.isArray(features)) {
+    for (const feature of features) {
+      const raw = feature?.geometry?.coordinates;
+      if (!Array.isArray(raw)) continue;
+      const points = raw.map((point: any) => [Number(point?.[0]), Number(point?.[1])] as [number, number])
+        .filter((point: [number, number]) =>
+          Number.isFinite(point[0]) && Number.isFinite(point[1]) &&
+          point[0] >= 68 && point[0] <= 98 && point[1] >= 6 && point[1] <= 37
+        );
+      if (points.length >= 2) return points;
+    }
+  }
+  return [];
+}
+
+function haversineKm(a: [number, number], b: [number, number]): number {
+  const toRad = (value: number) => value * Math.PI / 180;
+  const dLat = toRad(b[1] - a[1]);
+  const dLng = toRad(b[0] - a[0]);
+  const lat1 = toRad(a[1]);
+  const lat2 = toRad(b[1]);
+  const h = Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+// Place a reported distance along the actual route polyline, not a straight chord.
+function estimatePointOnRoute(points: Array<[number, number]>, distanceKm: number): { lat: number; lng: number } | null {
+  if (points.length < 2 || !Number.isFinite(distanceKm) || distanceKm < 0) return null;
+  let remaining = distanceKm;
+  for (let i = 1; i < points.length; i += 1) {
+    const segmentKm = haversineKm(points[i - 1], points[i]);
+    if (!Number.isFinite(segmentKm) || segmentKm <= 0) continue;
+    if (remaining <= segmentKm) {
+      const fraction = Math.max(0, Math.min(1, remaining / segmentKm));
+      const lng = points[i - 1][0] + (points[i][0] - points[i - 1][0]) * fraction;
+      const lat = points[i - 1][1] + (points[i][1] - points[i - 1][1]) * fraction;
+      return { lat, lng };
+    }
+    remaining -= segmentKm;
+  }
+  return null;
+}
+
+function findRailRadarDistanceFromOrigin(payload: any): number | null {
+  const data = payload?.data ?? payload;
+  const current = data?.currentLocation ?? {};
+  const values = [
+    current?.distanceFromOriginKm,
+    current?.distanceFromOrigin,
+    data?.distanceFromOriginKm,
+  ];
+  for (const value of values) {
+    const distance = Number(value);
+    if (Number.isFinite(distance) && distance >= 0) return distance;
+  }
+  return null;
+}
+
 export default function TrainPage() {
   const convex = useConvex();
   const env = (import.meta as unknown as { env?: Record<string, string> }).env;
@@ -128,6 +215,7 @@ export default function TrainPage() {
     etaMinutes?: number;
   } | null>(null);
   const [selectedTrainImg, setSelectedTrainImg] = useState<string | null>(null);
+  const [selectedMapPosition, setSelectedMapPosition] = useState<{ lat: number; lng: number; source: "GPS" | "Estimated" } | null>(null);
 
   const PLACEHOLDER_IMG =
     'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="%23222"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="%23aaa" font-size="16" font-family="sans-serif">No image</text></svg>';
@@ -292,6 +380,7 @@ export default function TrainPage() {
     setTrainLiveLoading(true);
     setSelectedTrainInfo(null);
     setSelectedTarget(null);
+    setSelectedMapPosition(null);
     try {
       // Railway Engine supplies the train's running status. RailRadar is called
       // only for this explicit main-page selection, and is used only for GPS.
@@ -321,41 +410,69 @@ export default function TrainPage() {
 
       if (gpsResult.status === "fulfilled") {
         const railRadarPayload = gpsResult.value;
-        const coordinates = findRailRadarCoordinates(railRadarPayload);
-        if (coordinates) {
+        const gpsCoordinates = findRailRadarCoordinates(railRadarPayload);
+        const liveData = railRadarPayload?.data ?? railRadarPayload;
+        let mapCoordinates = gpsCoordinates;
+        let positionSource: "GPS" | "Estimated" = "GPS";
+
+        if (!mapCoordinates) {
+          // GPS is absent. Fetch static track geometry only for this selected train.
+          try {
+            const geometryPayload = await convex.action(api.railradar.getTrainRouteGeometry, {
+              trainNumber: train.train_number,
+            });
+            const routeCoordinates = findRailRadarRouteCoordinates(geometryPayload);
+            const distanceFromOriginKm = findRailRadarDistanceFromOrigin(railRadarPayload);
+            if (distanceFromOriginKm !== null) {
+              mapCoordinates = estimatePointOnRoute(routeCoordinates, distanceFromOriginKm);
+              if (mapCoordinates) positionSource = "Estimated";
+            }
+          } catch (geometryError) {
+            console.warn("[RAILRADAR] Could not estimate position from route geometry:", geometryError);
+          }
+        }
+
+        if (mapCoordinates) {
           const marker: MarkerData = {
             id: train.train_number,
-            label: train.train_name || train.train_number,
-            lat: coordinates.lat,
-            lng: coordinates.lng,
+            label: positionSource === "Estimated"
+              ? `${train.train_name || train.train_number} (estimated)`
+              : (train.train_name || train.train_number),
+            lat: mapCoordinates.lat,
+            lng: mapCoordinates.lng,
           };
           setTrains((previous) => [
             ...previous.filter((item) => item.id !== train.train_number),
             marker,
           ]);
+          setSelectedMapPosition({ ...mapCoordinates, source: positionSource });
           setSelectedTarget({
             id: train.train_number,
-            current: [coordinates.lat, coordinates.lng],
-            next: [coordinates.lat, coordinates.lng],
+            current: [mapCoordinates.lat, mapCoordinates.lng],
+            next: [mapCoordinates.lat, mapCoordinates.lng],
           });
-          setCenter({ lat: coordinates.lat, lng: coordinates.lng });
+          setCenter({ lat: mapCoordinates.lat, lng: mapCoordinates.lng });
           setZoomLevel(6);
-          const gpsData = railRadarPayload?.data ?? railRadarPayload;
           setLastUpdateTs(
-            gpsData?.currentLocation?.observedAt ||
-            gpsData?.lastUpdatedAt ||
+            liveData?.currentLocation?.observedAt ||
+            liveData?.lastUpdatedAt ||
             railRadarPayload?.meta?.timestamp ||
-            new Date().toISOString(),
+            null,
           );
+          if (positionSource === "Estimated") {
+            toast.warning("GPS unavailable. Showing an estimated position along the train's route.");
+          }
         } else {
           setSelectedTarget(null);
-          console.warn("[RAILRADAR] No live GPS coordinates in response:", railRadarPayload);
-          toast.error("Train status loaded, but RailRadar did not return GPS coordinates for this run.");
+          setSelectedMapPosition(null);
+          console.warn("[RAILRADAR] No GPS fix or usable route-distance estimate:", railRadarPayload);
+          toast.error("Train status loaded, but RailRadar provided no GPS or usable route-distance estimate.");
         }
       } else {
         setSelectedTarget(null);
-        console.warn("[RAILRADAR] GPS lookup failed:", gpsResult.reason);
-        toast.error("Train status loaded, but the RailRadar GPS lookup failed.");
+        setSelectedMapPosition(null);
+        console.warn("[RAILRADAR] Live lookup failed:", gpsResult.reason);
+        toast.error("Train status loaded, but the RailRadar live lookup failed.");
       }
 
       setSelectedTrainImg(await getWikipediaTrainImage(train.train_name || train.train_number));
@@ -686,8 +803,9 @@ export default function TrainPage() {
               <div>Previous: {String(selectedTrainInfo?.previousStation?.name ?? selectedTrainInfo?.previousStation?.stationName ?? "-")}</div>
               <div>Next ETA: {String(selectedTrainInfo?.nextStation?.eta ?? selectedTrainInfo?.eta?.value ?? "-")}</div>
               <div>Confidence: {String(selectedTrainInfo?.confidence ?? "-")}</div>
-              <div>Latitude: {String(selectedTrainInfo?.position?.latitude ?? "-")}</div>
-              <div>Longitude: {String(selectedTrainInfo?.position?.longitude ?? "-")}</div>
+              <div>Map position: {selectedMapPosition?.source ?? "Unavailable"}</div>
+              <div>Latitude: {selectedMapPosition ? selectedMapPosition.lat.toFixed(5) : "-"}</div>
+              <div>Longitude: {selectedMapPosition ? selectedMapPosition.lng.toFixed(5) : "-"}</div>
               <div>Last updated: {String(selectedTrainInfo?.position?.observedAt ?? selectedTrainInfo?.freshness?.observedAt ?? lastUpdateIST ?? "-")}</div>
               <div>Route progress: {String(selectedTrainInfo?.routeProgress?.percent ?? "-")}%</div>
               <div className="col-span-2 mt-2">
@@ -710,6 +828,7 @@ export default function TrainPage() {
                 onClick={() => {
                   setSelectedTrainInfo(null);
                   setSelectedTarget(null);
+                  setSelectedMapPosition(null);
                   setSelectedTrainImg(null);
                   try {
                     window.dispatchEvent(new CustomEvent("clear-train-filter"));
