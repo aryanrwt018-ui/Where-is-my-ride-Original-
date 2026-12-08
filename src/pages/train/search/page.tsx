@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/empty.tsx";
 import { toast } from "sonner";
 import { loadStations } from "@/lib/stations.ts";
+import { loadTrainDirectory } from "@/lib/trains.ts";
 import { formatMinutesToClockString, formatRelativeUpdateTime, parseMinutesAny } from "@/lib/train-time.ts";
 import { useConvex } from "convex/react";
 import { api } from "@/convex/_generated/api";
@@ -108,33 +109,13 @@ export default function SearchTrainPage() {
     }
 
     try {
-      let directory: Array<{ train_number: string; train_name: string }> = [];
-      try {
-        const cached = localStorage.getItem("railradar_train_directory_v1");
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          const raw = parsed?.data ?? parsed;
-          if (Array.isArray(raw)) {
-            directory = raw.map((item: any) => ({
-              train_number: String(item?.train_number ?? item?.trainNumber ?? item?.number ?? ""),
-              train_name: String(item?.train_name ?? item?.trainName ?? item?.name ?? ""),
-            })).filter((item) => item.train_number);
-          }
-        }
-      } catch (error) {
-        console.warn("[RAILRADAR] Could not read train directory cache:", error);
-      }
-
+      const directory = await loadTrainDirectory();
       const isNum = /^\\d{1,6}$/.test(q);
-      let selected = isNum
-        ? { train_number: q, train_name: q }
+      const selected = isNum
+        ? directory.find((item) => item.train_number === q) ?? { train_number: q, train_name: q }
         : directory.find((item) => item.train_name.toLowerCase() === q.toLowerCase()) ??
           directory.find((item) => item.train_name.toLowerCase().includes(q.toLowerCase()));
 
-      if (!selected && !isNum && directory.length === 0) {
-        toast.error("Train names are not cached yet. Open the train map once to load the train directory, or search by train number.");
-        return;
-      }
       if (!selected) {
         toast.error("Train not found in the local train directory");
         setFoundTrain(null);
