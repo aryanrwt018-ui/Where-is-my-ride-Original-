@@ -69,7 +69,7 @@ export const railradarTrain = action({
  * The API key remains in Convex and is never exposed to the browser.
  */
 export const railwayEngineStatus = action({
-  args: { trainNumber: v.string() },
+  args: { trainNumber: v.string(), date: v.optional(v.string()) },
   handler: async (_ctx, args) => {
     "use node";
     const apiKey = process.env.RAILWAY_API_KEY;
@@ -82,8 +82,13 @@ export const railwayEngineStatus = action({
       throw new Error("Invalid train number");
     }
 
+    const date = args.date?.trim();
+    if (date && !/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {
+      throw new Error("Invalid journey date; expected YYYY-MM-DD");
+    }
+    const query = date ? `?date=${encodeURIComponent(date)}` : "";
     const res = await fetch(
-      `https://railway-engine.apkscope.workers.dev/v1/train/${encodeURIComponent(trainNumber)}/status`,
+      `https://railway-engine.apkscope.workers.dev/v1/train/${encodeURIComponent(trainNumber)}/status${query}`,
       {
         method: "GET",
         headers: {
