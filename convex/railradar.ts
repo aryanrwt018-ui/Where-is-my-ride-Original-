@@ -102,7 +102,7 @@ export const getTrainRouteGeometry = action({
     }
 
     const trainNumber = args.trainNumber.trim();
-    if (!/^\\d{1,10}$/.test(trainNumber)) {
+    if (!/^\d{1,10}$/.test(trainNumber)) {
       throw new Error("Invalid train number");
     }
 
