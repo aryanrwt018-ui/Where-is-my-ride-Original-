@@ -143,6 +143,7 @@ export default function SearchTrainPage() {
         next_station_name: String(live?.nextStation?.name ?? ""),
         next_station: String(live?.nextStation?.code ?? ""),
         next_eta: String(live?.nextStation?.eta ?? live?.eta?.value ?? ""),
+        departure_time: String(live?.origin?.departureActual ?? live?.origin?.departureTime ?? ""),
         mins_since_dep: "",
         departure_minutes: "",
         next_arrival_minutes: "",
@@ -251,11 +252,10 @@ export default function SearchTrainPage() {
                   <div>Speed: {String(foundTrain?.speed_kmph || "-")} km/h</div>
                   <div>Delay: {String(foundTrain?.delay_minutes || "0")} min</div>
                   <div>GPS: {foundTrain?.latitude != null && foundTrain?.longitude != null ? `${foundTrain.latitude}, ${foundTrain.longitude}` : "Not available"}</div>
-                  <div>Mins since dep: {String(foundTrain?.mins_since_dep ?? "")}</div>
-                  <div>Departure mins: {String(foundTrain?.departure_minutes ?? "")}</div>
-                  <div>Next arrival mins: {String(foundTrain?.next_arrival_minutes ?? "")}</div>
-                  <div>Current distance: {String(foundTrain?.curr_distance ?? "")}</div>
-                  <div>Next distance: {String(foundTrain?.next_distance ?? "")}</div>
+                  <div>ETA: {foundTrain?.next_eta ? formatLocalTimeFromISO(foundTrain.next_eta) : "-"}</div>
+                  <div>Current distance: {foundTrain?.curr_distance ? `${foundTrain.curr_distance} km from origin` : "-"}</div>
+                  <div>Freshness: {String(foundTrain?.freshness_state || "-")}</div>
+                  <div>Confidence: {String(foundTrain?.confidence || "-")}</div>
                   <div className="col-span-2 mt-2">
                     <div className="text-xs text-muted-foreground">Running Days</div>
                     <div className="mt-1 flex flex-wrap gap-1">
@@ -301,8 +301,8 @@ export default function SearchTrainPage() {
                             {String(foundTrain?.current_station_name ?? "")} ({String(foundTrain?.current_station ?? "")})
                           </div>
                           <div className="text-right">
-                            {foundTrain?.departure_minutes ? (
-                              <div className="text-muted-foreground">Dep: {formatMinutesToClockString(foundTrain?.departure_minutes)}</div>
+                            {foundTrain?.departure_time ? (
+                              <div className="text-muted-foreground">Dep: {foundTrain.departure_time.includes("T") ? formatLocalTimeFromISO(foundTrain.departure_time) : foundTrain.departure_time}</div>
                             ) : null}
                           </div>
                         </div>
