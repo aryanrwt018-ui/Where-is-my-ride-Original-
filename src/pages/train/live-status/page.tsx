@@ -169,64 +169,80 @@ export default function LiveStatusPage() {
   const fetchLiveTrain = useCallback(async () => {
     try {
       const num = String(trainNo).trim();
-      if (!/^\d{1,6}$/.test(num)) {
+      if (!/^\\d{1,6}$/.test(num)) {
         setTrainStatus(null);
         return;
       }
 
-      // A live-status lookup should request only the train the user entered.
-      const response = await convex.action(api.railradar.getTrainLive, {
+      const dateDigits = String(trainDate).replace(/\\D/g, "");
+      const journeyDate = dateDigits.length === 8
+        ? `${dateDigits.slice(0, 4)}-${dateDigits.slice(4, 6)}-${dateDigits.slice(6, 8)}`
+        : undefined;
+      const response = await convex.action(api.trains.railwayEngineStatus, {
         trainNumber: num,
+        ...(journeyDate ? { date: journeyDate } : {}),
       });
-      const live = response?.data ?? response;
-      const current = live?.currentStation ?? live?.current_station ?? live?.current ?? {};
-      const next = live?.nextStation ?? live?.next_station ?? live?.next ?? {};
-      const currentDetails = current?.station ?? current;
-      const nextDetails = next?.station ?? next;
-      const name = String(live?.trainName ?? live?.train_name ?? num);
-      const routeSource = Array.isArray(live?.stops)
-        ? live.stops
-        : Array.isArray(live?.Route) ? live.Route
-        : Array.isArray(live?.route) ? live.route
-        : [];
+      const responseStatus = String(response?.status ?? "");
+      if (responseStatus && !["SUCCESS", "STALE_DATA"].includes(responseStatus)) {
+        throw new Error(response?.error?.message || `Railway Engine returned ${responseStatus}`);
+      }
 
+      const live = response?.data ?? response;
+      const current = live?.currentStation ?? {};
+      const next = live?.nextStation ?? {};
+      const routeSource = Array.isArray(live?.route) ? live.route : [];
       const route = routeSource.map((stop: any) => ({
-        stationName: String(stop?.station?.name ?? stop?.stationName ?? stop?.StationName ?? stop?.name ?? ""),
-        stationCode: String(stop?.station?.code ?? stop?.stationCode ?? stop?.StationCode ?? stop?.code ?? ""),
-        scheduleArrival: String(stop?.scheduleArrival ?? stop?.ScheduleArrival ?? stop?.arrivalTime ?? ""),
-        scheduleDeparture: String(stop?.scheduleDeparture ?? stop?.ScheduleDeparture ?? stop?.departureTime ?? ""),
+        stationName: String(stop?.station?.name ?? stop?.stationName ?? stop?.name ?? ""),
+        stationCode: String(stop?.station?.code ?? stop?.stationCode ?? stop?.code ?? ""),
+        scheduleArrival: String(stop?.scheduledArrival ?? stop?.arrivalTime ?? ""),
+        scheduleDeparture: String(stop?.scheduledDeparture ?? stop?.departureTime ?? ""),
         actualArrival: String(stop?.actualArrival ?? ""),
         actualDeparture: String(stop?.actualDeparture ?? ""),
-        delayArrival: String(stop?.delayArrival ?? stop?.DelayInArrival ?? ""),
-        delayDeparture: String(stop?.delayDeparture ?? stop?.DelayInDeparture ?? ""),
+        delayArrival: String(stop?.delayArrival ?? ""),
+        delayDeparture: String(stop?.delayDeparture ?? ""),
       }));
 
+      const name = String(live?.trainName ?? num);
       const img = (await getWikipediaTrainImage(name)) || PLACEHOLDER_IMG;
+      const observedAt =
+        live?.position?.observedAt ||
+        live?.freshness?.observedAt ||
+        live?.freshness?.updatedAt ||
+        response?.meta?.generatedAt ||
+        null;
+      setLastTs(observedAt);
       setTrainStatus({
         currentStation: {
-          StationName: String(currentDetails?.name ?? currentDetails?.stationName ?? currentDetails?.station_name ?? ""),
-          StationCode: String(currentDetails?.code ?? currentDetails?.stationCode ?? ""),
+          StationName: String(current?.name ?? ""),
+          StationCode: String(current?.code ?? ""),
         },
         nextStation: {
-          StationName: String(nextDetails?.name ?? nextDetails?.stationName ?? nextDetails?.station_name ?? ""),
-          StationCode: String(nextDetails?.code ?? nextDetails?.stationCode ?? ""),
-          ArrivalMinutes: String(next?.arrivalMinutes ?? next?.arrival_minutes ?? live?.next_arrival_minutes ?? ""),
-          ArrivalTime: String(next?.arrivalTime ?? next?.arrival_time ?? ""),
+          StationName: String(next?.name ?? ""),
+          StationCode: String(next?.code ?? ""),
+          ArrivalTime: String(next?.eta ?? live?.eta?.value ?? ""),
         },
         meta: {
           name,
-          number: String(live?.trainNumber ?? live?.train_number ?? num),
-          source: String(live?.source ?? live?.origin ?? ""),
-          destination: String(live?.destination ?? live?.dest ?? ""),
+          number: String(live?.trainNumber ?? num),
+          source: String(live?.origin?.name ?? live?.origin?.code ?? ""),
+          destination: String(live?.destination?.name ?? live?.destination?.code ?? ""),
           img,
+          status: String(live?.state ?? live?.status ?? ""),
+          speed: String(live?.speedKmph ?? ""),
+          delay: String(live?.delay?.minutes ?? live?.delayMinutes ?? ""),
+          latitude: live?.position?.latitude ?? null,
+          longitude: live?.position?.longitude ?? null,
+          freshness: String(live?.freshness?.state ?? live?.freshness ?? ""),
+          confidence: String(live?.confidence ?? ""),
+          observedAt: String(observedAt ?? ""),
         },
         route,
       });
     } catch (error) {
-      console.error("[RAILRADAR] Individual live-status lookup failed:", error);
+      console.error("[RAILWAY ENGINE] Individual live-status lookup failed:", error);
       setTrainStatus(null);
     }
-  }, [convex, trainNo]);
+  }, [convex, trainNo, trainDate]);
 
   return (
     <div className="flex h-full flex-col overflow-auto bg-background">
@@ -346,8 +362,10 @@ export default function LiveStatusPage() {
                       <span className="font-medium text-foreground">Current:</span> {trainStatus.currentStation?.StationName} ({trainStatus.currentStation?.StationCode})
                     </div>
                     <div className="text-xs">
-                      <span className="font-medium text-foreground">Next:</span> {trainStatus.nextStation?.StationName} ({trainStatus.nextStation?.StationCode}) at {trainStatus.nextStation?.ArrivalTime}
+                      <span className="font-medium text-foreground">Next:</span> {trainStatus.nextStation?.StationName || "-"} ({trainStatus.nextStation?.StationCode || "-"}) at {trainStatus.nextStation?.ArrivalTime ? formatLocalTimeFromISO(trainStatus.nextStation.ArrivalTime) : "-"}
                     </div>
+                    <div className="mt-1 text-xs">Status: {trainStatus.meta?.status || "-"} · Speed: {trainStatus.meta?.speed || "-"} km/h · Delay: {trainStatus.meta?.delay || "0"} min</div>
+                    <div className="text-xs">GPS: {trainStatus.meta?.latitude != null && trainStatus.meta?.longitude != null ? `${trainStatus.meta.latitude}, ${trainStatus.meta.longitude}` : "Not available"} · Freshness: {trainStatus.meta?.freshness || "-"} · Confidence: {trainStatus.meta?.confidence || "-"}</div>
                   </div>
                 </div>
                 <div className="space-y-1">
