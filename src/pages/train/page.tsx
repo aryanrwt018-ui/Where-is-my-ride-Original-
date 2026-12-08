@@ -344,36 +344,14 @@ export default function TrainPage() {
     setSelectedTrainInfo(null);
     setSelectedTarget(null);
     try {
-      // Query both providers only for the train explicitly requested by the user.
-      const [railRadarResult, railwayEngineResult] = await Promise.allSettled([
-        convex.action(api.railradar.getTrainLive, { trainNumber: train.train_number }),
-        convex.action(api.trains.railwayEngineStatus, { trainNumber: train.train_number }),
-      ]);
+      // The home map uses Railway Engine only; RailRadar remains reserved for
+      // explicit train-status and station-related searches on their own pages.
+      const railwayEnginePayload = await convex.action(api.trains.railwayEngineStatus, {
+        trainNumber: train.train_number,
+      });
+      setSelectedTrainInfo(railwayEnginePayload);
 
-      const railRadarPayload = railRadarResult.status === "fulfilled"
-        ? (railRadarResult.value?.data ?? railRadarResult.value)
-        : null;
-      const railwayEnginePayload = railwayEngineResult.status === "fulfilled"
-        ? railwayEngineResult.value
-        : null;
-
-      if (!railRadarPayload && !railwayEnginePayload) {
-        const reason = railwayEngineResult.status === "rejected"
-          ? railwayEngineResult.reason
-          : railRadarResult.status === "rejected" ? railRadarResult.reason : null;
-        throw reason instanceof Error ? reason : new Error("Both live train providers failed");
-      }
-
-      const live = {
-        ...(railRadarPayload && typeof railRadarPayload === "object" ? railRadarPayload : {}),
-        railwayEngine: railwayEnginePayload,
-      };
-      setSelectedTrainInfo(live);
-
-      const coordinates = railwayEnginePayload
-        ? findTrainCoordinates(railwayEnginePayload)
-        : null;
-
+      const coordinates = findTrainCoordinates(railwayEnginePayload);
       if (coordinates) {
         const marker: MarkerData = {
           id: train.train_number,
@@ -395,21 +373,14 @@ export default function TrainPage() {
         setLastUpdateTs(new Date().toISOString());
       } else {
         setSelectedTarget(null);
-        if (railwayEngineResult.status === "rejected") {
-          console.warn("[RAILWAY ENGINE] Live coordinates unavailable:", railwayEngineResult.reason);
-          toast.error("Train details loaded, but live coordinates could not be retrieved.");
-        } else {
-          console.warn("[RAILWAY ENGINE] No recognized latitude/longitude fields in response:", railwayEnginePayload);
-          toast.error("Status received, but its coordinate fields were not recognized.");
-        }
+        console.warn("[RAILWAY ENGINE] No recognized latitude/longitude fields in response:", railwayEnginePayload);
+        toast.error("Status received, but its coordinate fields were not recognized.");
       }
 
-      setSelectedTrainImg(await getWikipediaTrainImage(
-        String(railRadarPayload?.trainName ?? railRadarPayload?.train_name ?? train.train_name ?? train.train_number),
-      ));
+      setSelectedTrainImg(await getWikipediaTrainImage(train.train_name || train.train_number));
     } catch (error) {
-      console.error("[TRAIN] Selected train fetch failed:", error);
-      toast.error(error instanceof Error ? error.message : "Could not fetch live train details");
+      console.error("[RAILWAY ENGINE] Selected train fetch failed:", error);
+      toast.error(error instanceof Error ? error.message : "Could not fetch live train coordinates");
     } finally {
       setTrainLiveLoading(false);
     }
@@ -434,8 +405,13 @@ export default function TrainPage() {
       };
     });
     setTrains((previous) => {
-      const fetched = new Map(previous.filter((marker) => marker.id && !trainDirectory.some((item) => item.train_number === marker.id && marker.label === (item.train_name || item.train_number))).map((marker) => [marker.id, marker]));
-      return placeholders.map((marker) => fetched.get(marker.id) || marker);
+      const previousById = new Map(previous.map((marker) => [marker.id, marker]));
+      return placeholders.map((marker) => {
+        const existing = previousById.get(marker.id);
+        return existing && (existing.lat !== marker.lat || existing.lng !== marker.lng)
+          ? existing
+          : marker;
+      });
     });
   }, [trainDirectory]);
 
