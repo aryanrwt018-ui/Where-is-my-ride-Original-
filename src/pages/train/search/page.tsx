@@ -169,9 +169,9 @@ export default function SearchTrainPage() {
       );
       const img = await getWikipediaTrainImage(normalized.train_name || normalized.train_number);
       setTrainImg(img);
-      console.log("[RAILRADAR] fetched individual train status:", selected.train_number);
+      console.log("[RAILWAY ENGINE] fetched individual train status:", selected.train_number);
     } catch (error) {
-      console.error("[RAILRADAR] Individual train search failed:", error);
+      console.error("[RAILWAY ENGINE] Individual train search failed:", error);
       toast.error(error instanceof Error ? error.message : "Could not fetch train status");
       setFoundTrain(null);
       setTrainImg(null);
