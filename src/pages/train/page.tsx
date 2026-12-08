@@ -399,7 +399,7 @@ export default function TrainPage() {
       const lng = 69.5 + ((seed * 53 + index * 29) % 2500) / 100;
       return {
         id: item.train_number,
-        label: item.train_name || item.train_number,
+        label: `${item.train_name || item.train_number} (illustrative)`,
         lat,
         lng,
       };
@@ -478,6 +478,9 @@ export default function TrainPage() {
         <h2 className="text-lg font-bold text-white drop-shadow-lg">
           Indian Railways
         </h2>
+        <p className="text-[11px] text-white/70 drop-shadow">
+          Train icons are illustrative until you fetch a train.
+        </p>
         {status.unavailable && (
           <Card className="mt-2 w-fit border-amber-400 bg-amber-100/30 text-amber-900 dark:border-amber-500 dark:bg-amber-900/20 dark:text-amber-200">
             <CardContent className="py-2 text-xs">
