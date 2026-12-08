@@ -12,6 +12,8 @@ import {
   EmptyContent,
 } from "@/components/ui/empty.tsx";
 import { Input } from "@/components/ui/input.tsx";
+import { useConvex } from "convex/react";
+import { api } from "@/convex/_generated/api";
 
 function formatYYYYMMDD(d: Date) {
   const y = d.getFullYear();
@@ -35,6 +37,7 @@ function localeTs(iso: string | null) {
 }
 
 export default function LiveStatusPage() {
+  const convex = useConvex();
   const [stationCode, setStationCode] = useState("NDLS");
   const [hours, setHours] = useState<2 | 4>(2);
   const [stationTrains, setStationTrains] = useState<any[]>([]);
@@ -165,61 +168,65 @@ export default function LiveStatusPage() {
 
   const fetchLiveTrain = useCallback(async () => {
     try {
-      const num = String(trainNo).toUpperCase();
-      const match = dataset.find((t) => String(t?.train_number ?? "").toUpperCase() === num);
-      if (!match) {
+      const num = String(trainNo).trim();
+      if (!/^\\d{1,6}$/.test(num)) {
         setTrainStatus(null);
         return;
       }
-      console.log("[SEARCH] matched train from local dataset:", match?.train_number, match?.train_name);
-      const name = String(match?.train_name ?? "");
-      const number = String(match?.train_number ?? "");
-      const img = (await getWikipediaTrainImage(name || number)) || PLACEHOLDER_IMG;
+
+      // A live-status lookup should request only the train the user entered.
+      const response = await convex.action(api.railradar.getTrainLive, {
+        trainNumber: num,
+      });
+      const live = response?.data ?? response;
+      const current = live?.currentStation ?? live?.current_station ?? live?.current ?? {};
+      const next = live?.nextStation ?? live?.next_station ?? live?.next ?? {};
+      const currentDetails = current?.station ?? current;
+      const nextDetails = next?.station ?? next;
+      const name = String(live?.trainName ?? live?.train_name ?? num);
+      const routeSource = Array.isArray(live?.stops)
+        ? live.stops
+        : Array.isArray(live?.Route) ? live.Route
+        : Array.isArray(live?.route) ? live.route
+        : [];
+
+      const route = routeSource.map((stop: any) => ({
+        stationName: String(stop?.station?.name ?? stop?.stationName ?? stop?.StationName ?? stop?.name ?? ""),
+        stationCode: String(stop?.station?.code ?? stop?.stationCode ?? stop?.StationCode ?? stop?.code ?? ""),
+        scheduleArrival: String(stop?.scheduleArrival ?? stop?.ScheduleArrival ?? stop?.arrivalTime ?? ""),
+        scheduleDeparture: String(stop?.scheduleDeparture ?? stop?.ScheduleDeparture ?? stop?.departureTime ?? ""),
+        actualArrival: String(stop?.actualArrival ?? ""),
+        actualDeparture: String(stop?.actualDeparture ?? ""),
+        delayArrival: String(stop?.delayArrival ?? stop?.DelayInArrival ?? ""),
+        delayDeparture: String(stop?.delayDeparture ?? stop?.DelayInDeparture ?? ""),
+      }));
+
+      const img = (await getWikipediaTrainImage(name)) || PLACEHOLDER_IMG;
       setTrainStatus({
         currentStation: {
-          StationName: String(match?.current_station_name ?? ""),
-          StationCode: String(match?.current_station ?? ""),
+          StationName: String(currentDetails?.name ?? currentDetails?.stationName ?? currentDetails?.station_name ?? ""),
+          StationCode: String(currentDetails?.code ?? currentDetails?.stationCode ?? ""),
         },
         nextStation: {
-          StationName: String(match?.next_station_name ?? ""),
-          StationCode: String(match?.next_station ?? ""),
-          ArrivalMinutes: String(match?.next_arrival_minutes ?? ""),
-          ArrivalTime: formatArrivalTime(lastTs, match?.next_arrival_minutes),
+          StationName: String(nextDetails?.name ?? nextDetails?.stationName ?? nextDetails?.station_name ?? ""),
+          StationCode: String(nextDetails?.code ?? nextDetails?.stationCode ?? ""),
+          ArrivalMinutes: String(next?.arrivalMinutes ?? next?.arrival_minutes ?? live?.next_arrival_minutes ?? ""),
+          ArrivalTime: String(next?.arrivalTime ?? next?.arrival_time ?? ""),
         },
         meta: {
           name,
-          number,
-          source: String(match?.source ?? match?.src ?? ""),
-          destination: String(match?.destination ?? match?.dest ?? ""),
+          number: String(live?.trainNumber ?? live?.train_number ?? num),
+          source: String(live?.source ?? live?.origin ?? ""),
+          destination: String(live?.destination ?? live?.dest ?? ""),
           img,
         },
-        route: [
-          {
-            stationName: String(match?.current_station_name ?? ""),
-            stationCode: String(match?.current_station ?? ""),
-            scheduleArrival: "",
-            scheduleDeparture: String(match?.departure_minutes ?? ""),
-            actualArrival: "",
-            actualDeparture: "",
-            delayArrival: "",
-            delayDeparture: "",
-          },
-          {
-            stationName: String(match?.next_station_name ?? ""),
-            stationCode: String(match?.next_station ?? ""),
-            scheduleArrival: String(match?.next_arrival_minutes ?? ""),
-            scheduleDeparture: "",
-            actualArrival: "",
-            actualDeparture: "",
-            delayArrival: "",
-            delayDeparture: "",
-          },
-        ],
+        route,
       });
-    } catch {
+    } catch (error) {
+      console.error("[RAILRADAR] Individual live-status lookup failed:", error);
       setTrainStatus(null);
     }
-  }, [dataset, trainNo, trainDate]);
+  }, [convex, trainNo]);
 
   return (
     <div className="flex h-full flex-col overflow-auto bg-background">
